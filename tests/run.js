@@ -64,6 +64,7 @@ const SUITES = [
   { file: 'derived-schedule.test.js', name: 'schedule derived from the workbook', dom: false },
   { file: 'schedule-source.test.js', name: 'which schedule the floor is measured against (DOM)', dom: true },
   { file: 'report-pairing.test.js', name: 'pairing the two WFM reports', dom: false },
+  { file: 'accuracy-review.test.js', name: 'accuracy review: night shifts, identity joins, split schedules, hand tags, the Key tab', dom: false },
   { file: 'shift-import.test.js', name: 'PLX workbook import + per-associate shift (DOM)', dom: true },
   { file: 'market-import-ui.test.js', name: 'importing another market\'s workbook leaves Chicago untouched (DOM)', dom: true },
   { file: 'coverage-review.test.js', name: 'reviewing a stored check (DOM)', dom: true },

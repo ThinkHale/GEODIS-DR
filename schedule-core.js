@@ -211,6 +211,13 @@
     var m = s.match(/^\d+-(.+)$/);
     return m ? m[1] : s;
   }
+  // Two timeclock ids that name the same person: equal, or equal once the
+  // agency prefix is set aside ("80-AREED1" and "87-AREED1").
+  function sameTimeclockId(a, b) {
+    var x = String(a == null ? '' : a).trim().toUpperCase(), y = String(b == null ? '' : b).trim().toUpperCase();
+    if (!x || !y) return false;
+    return x === y || idSuffix(x) === idSuffix(y);
+  }
 
   /* ---------- dates and times ---------- */
   function pad(n) { return String(n).padStart(2, '0'); }
@@ -462,7 +469,13 @@
       if (/^filtered\s*by/i.test(cells[0] || '')) out.filter = cells.slice(1).join(' ').trim();
     });
 
+    /* A repeated row is recognised by its employee id wherever it has one. The
+       name is only a fallback for rows with no id at all: two associates called
+       "Garcia, Maria" with two different ids are two people, and merging them
+       by name hands one of them the other's punch -- one reads as working while
+       she is absent, and the other vanishes from the floor. */
     var seen = new Map();
+    var idsByName = {};
     rows.slice(headerRow + 1).forEach(function (row) {
       var cells = (row || []).map(function (c) { return c == null ? '' : String(c).trim(); });
       var raw = cells[cols.person];
@@ -470,9 +483,20 @@
       var split = splitNameAndId(raw);
       var key = nameKey(split.name);
       if (!key) return;
-      if (seen.has(key)) {
-        out.warnings.push('"' + split.name + '" appears more than once in the on-premise report; the first row is used.');
+      var dedupe = split.id ? 'id:' + split.id.toUpperCase() : 'name:' + key;
+      if (seen.has(dedupe)) {
+        out.warnings.push('"' + split.name + '"' + (split.id ? ' (' + split.id + ')' : '') +
+          ' appears more than once in the on-premise report; the first row is used.');
         return;
+      }
+      if (split.id) {
+        var ids = idsByName[key] || (idsByName[key] = []);
+        if (ids.length === 1) {
+          out.warnings.push('Two people share the name "' + split.name + '" in the on-premise report (' +
+            ids[0] + ' and ' + split.id + '). They are kept apart by employee id, and neither can be ' +
+            'matched by name alone.');
+        }
+        ids.push(split.id);
       }
       var person = {
         name: split.name,
@@ -483,7 +507,7 @@
         location: cols.location !== -1 ? cells[cols.location] : '',
         manager: cols.manager !== -1 ? cells[cols.manager] : ''
       };
-      seen.set(key, person);
+      seen.set(dedupe, person);
       out.people.push(person);
     });
     /* Only the export's own word for it. Guessing from a file whose rows are all
@@ -540,7 +564,16 @@
     var byEid = new Map(), byName = new Map();
     (presence.people || []).forEach(function (p) {
       if (p.wfmId) byEid.set(String(p.wfmId).toUpperCase(), p);
-      if (p.nameKey && !byName.has(p.nameKey)) byName.set(p.nameKey, p);
+      if (!p.nameKey) return;
+      /* A name two different ids answer to cannot say which of them is meant,
+         so it is poisoned rather than handed to whichever row came first. */
+      if (!byName.has(p.nameKey)) byName.set(p.nameKey, p);
+      else {
+        var held = byName.get(p.nameKey);
+        if (held && held.wfmId && p.wfmId && !sameTimeclockId(held.wfmId, p.wfmId)) {
+          byName.set(p.nameKey, null);
+        }
+      }
     });
     return {
       byEid: byEid,
@@ -552,6 +585,10 @@
           var hit = byEid.get(String(eid).toUpperCase());
           if (hit) return hit;
         }
+        /* The name is still a fallback for an id the report does not carry --
+           a workbook EID is sometimes simply mistyped (see derived-schedule
+           tests). What it never does is choose between two people: a name the
+           report gives two different ids is poisoned above and finds nobody. */
         return person.nameKey ? byName.get(person.nameKey) || null : null;
       }
     };
@@ -684,6 +721,19 @@
       if (nowMin >= c.start && nowMin < c.end) { if (!active) active = c; }
       else if (nowMin < c.start && !upcoming) upcoming = c;
     });
+    /* A punch belongs to the shift whose window it falls in, and between two
+       shifts to the nearer one. Somebody still on site at 3 AM after last
+       night's 6 PM - 2:30 AM shift is staying late on THAT shift -- not
+       arriving fifteen hours early for tonight's, which is how they used to
+       read, and which then counted them present for a night they had not yet
+       worked. */
+    var lastEnded = null;
+    covering.forEach(function (c) {
+      if (nowMin >= c.end && (!lastEnded || c.end > lastEnded.end)) lastEnded = c;
+    });
+    if (!active && upcoming && lastEnded && present && nowMin - lastEnded.end < upcoming.start - nowMin) {
+      upcoming = null;
+    }
     var ended = !active && !upcoming && covering.length > 0;
 
     var status;
@@ -703,7 +753,7 @@
       status = present ? 'unscheduled' : 'off';
     }
 
-    var shift = active || upcoming || (covering.length ? covering[covering.length - 1] : null);
+    var shift = active || upcoming || (ended && lastEnded) || (covering.length ? covering[covering.length - 1] : null);
     return {
       name: person ? person.name : seen.name,
       nameKey: person ? person.nameKey : seen.nameKey,
@@ -773,9 +823,87 @@
     });
     return byName;
   }
-  // Shared by linkRoster() and the schedule writer, so both resolve a person the
-  // same way. Returns { profile, how } with how = 'id' | 'name' | ''.
-  function resolveProfile(profiles, norm, byName, wfmId, wfmIdSuffix, name) {
+  /* ---------- every timeclock id somebody has already tied to a profile ----------
+     Two sources, both stronger than any name:
+
+       a connection made by hand in Settings > Connections (timeclockLinks), and
+       the timeclock id a profile already carries (profile.timeclockId), which
+       the workbook's EID column put there.
+
+     The second one was simply never consulted on the floor. A person whose
+     surname the workbook and the roster spell differently ("Gomez Amarales,
+     Alexander" against "Alexander Gomez Amarales") has a profile that KNOWS
+     their timeclock id, and still reached no badge -- so their approved PTO
+     never applied and they read "Not clocked in" on a day they were off.
+
+     A hand-made link wins over a profile's own id for the same timeclock id: a
+     person looked at both and decided. An id two different profiles both claim
+     answers to neither, rather than to whichever came first.
+
+     profiles  Map(badge -> profile) or a list of profiles
+     links     Map(timeclock id -> badge), as linkIndex() returns, or the stored
+               list of { eid, badge } records
+     Returns { find(eid) -> { profile, how } | null, idsOf(badge) -> [ids] }. */
+  function timeclockIndex(profiles, links, normBadge) {
+    var norm = normBadge || function (v) { return String(v == null ? '' : v).trim(); };
+    var up = function (v) { return String(v == null ? '' : v).trim().toUpperCase(); };
+    var list = !profiles ? [] : Array.from(typeof profiles.values === 'function' ? profiles.values() : profiles);
+    var byBadge = new Map();
+    list.forEach(function (p) { if (p && p.badge) byBadge.set(norm(p.badge), p); });
+
+    var byEid = new Map(), ids = new Map();
+    var note = function (p, eid) {
+      var b = norm(p.badge), held = ids.get(b) || [];
+      if (held.indexOf(eid) === -1) held.push(eid);
+      ids.set(b, held);
+    };
+    var own = {};
+    list.forEach(function (p) {
+      if (!p || !p.badge || !p.timeclockId) return;
+      var e = up(p.timeclockId);
+      if (!(e in own)) own[e] = p;
+      else if (own[e] && own[e] !== p) own[e] = null;     // two profiles, one id: neither
+    });
+    Object.keys(own).forEach(function (e) {
+      if (!own[e]) return;
+      byEid.set(e, { profile: own[e], how: 'id' });
+      note(own[e], e);
+    });
+
+    var pairs = [];
+    if (links && typeof links.get === 'function') links.forEach(function (badge, eid) { pairs.push([eid, badge]); });
+    else (links || []).forEach(function (l) { if (l) pairs.push([l.eid, l.badge]); });
+    pairs.forEach(function (pair) {
+      var e = up(pair[0]), p = byBadge.get(norm(pair[1]));
+      // A link only counts if it points at somebody actually on the roster.
+      if (!e || !p) return;
+      byEid.set(e, { profile: p, how: 'linked' });
+      note(p, e);
+    });
+
+    return {
+      find: function (eid) { return eid ? byEid.get(up(eid)) || null : null; },
+      idsOf: function (badge) { return (ids.get(norm(badge)) || []).slice(); },
+      size: byEid.size
+    };
+  }
+
+  /* May a name join this row to this profile? Not when both sides carry an id
+     and the ids differ: that is two people who share a name, and merging them
+     files one person's punches, PTO and points against the other. `extra` is
+     ids already joined to the profile by an exact route in this same pass. */
+  function nameMayJoin(ids, profile, wfmId, extra) {
+    if (!wfmId || !profile) return true;
+    var known = (ids ? ids.idsOf(profile.badge) : []).concat(extra || []);
+    if (!known.length) return true;
+    return known.some(function (k) { return sameTimeclockId(k, wfmId); });
+  }
+
+  // The exact routes, strongest first: a link or a profile's own timeclock id,
+  // then the timeclock id read as a badge, whole and without its site prefix.
+  function resolveById(profiles, norm, ids, wfmId, wfmIdSuffix) {
+    var tied = ids ? ids.find(wfmId) : null;
+    if (tied) return { profile: tied.profile, how: tied.how };
     if (wfmId) {
       var byId = profiles.get(norm(wfmId));
       if (byId) return { profile: byId, how: 'id' };
@@ -784,15 +912,34 @@
       var bySuffix = profiles.get(norm(wfmIdSuffix));
       if (bySuffix) return { profile: bySuffix, how: 'id' };
     }
-    var byN = byName.get(rosterKey(name));
-    if (byN) return { profile: byN, how: 'name' };
     return { profile: null, how: '' };
   }
-  /* `links` maps a timeclock id to a badge, from somebody having connected the
-     two by hand. It is tried FIRST and beats every automatic rule: a person
-     looked at both records and decided, which is worth more than a name that
-     happens to line up. It is also the only way to fix a name the reports spell
-     differently, since no amount of matching will join those.
+
+  // Shared by linkRoster() and the schedule writer, so both resolve a person the
+  // same way. Returns { profile, how } with how = 'linked' | 'id' | 'name' | ''.
+  function resolveProfile(profiles, norm, byName, wfmId, wfmIdSuffix, name, ids) {
+    var hit = resolveById(profiles, norm, ids, wfmId, wfmIdSuffix);
+    if (hit.profile) return hit;
+    var byN = byName.get(rosterKey(name));
+    if (byN && nameMayJoin(ids, byN, wfmId)) return { profile: byN, how: 'name' };
+    return { profile: null, how: '' };
+  }
+  /* The join, in order of how much it is worth:
+
+       1. a connection made by hand, or the timeclock id the profile already
+          carries (see timeclockIndex)
+       2. the timeclock id read as a badge, whole and without its site prefix
+       3. the name -- and never across two different ids
+
+     `links` maps a timeclock id to a badge, from somebody having connected the
+     two by hand. It beats every automatic rule: a person looked at both records
+     and decided, which is worth more than a name that happens to line up. It is
+     also the only way to fix a name the reports spell differently, since no
+     amount of matching will join those.
+
+     A name is only ever the last resort, and it is refused where it would merge
+     two ids: when the profile is already tied to a different id, or when two
+     rows with different ids both answer to the same profile's name.
 
      Rows that reach no profile keep an empty badge and are counted by
      unlinkedRows() -- silently dropping them is what let a handful of people
@@ -801,23 +948,39 @@
     if (!profiles || !profiles.size) return rows;
     var norm = normBadge || function (v) { return String(v == null ? '' : v).trim(); };
     var byName = rosterNameIndex(profiles);
-    var manual = links || new Map();
-    rows.forEach(function (row) {
-      var byLink = row.wfmId ? manual.get(String(row.wfmId).trim().toUpperCase()) : null;
-      if (byLink && profiles.get(norm(byLink))) {
-        var p = profiles.get(norm(byLink));
-        row.badge = p.badge;
-        row.market = p.market || '';
-        row.rosterName = p.name || '';
-        row.rosterMatch = 'linked';
-        return;
-      }
-      var hit = resolveProfile(profiles, norm, byName, row.wfmId, row.wfmIdSuffix, row.name);
-      if (!hit.profile) return;
+    var ids = timeclockIndex(profiles, links, norm);
+    var apply = function (row, hit) {
       row.badge = hit.profile.badge;
       row.market = hit.profile.market || '';
       row.rosterName = hit.profile.name || '';
       row.rosterMatch = hit.how;
+    };
+
+    var claimed = new Map();         // badge -> ids joined to it by an exact route
+    var pending = [];
+    rows.forEach(function (row) {
+      var hit = resolveById(profiles, norm, ids, row.wfmId, row.wfmIdSuffix);
+      if (!hit.profile) { pending.push(row); return; }
+      apply(row, hit);
+      if (row.wfmId) {
+        var b = norm(hit.profile.badge);
+        claimed.set(b, (claimed.get(b) || []).concat([String(row.wfmId).trim().toUpperCase()]));
+      }
+    });
+
+    var byProfile = new Map();       // badge -> { profile, rows } wanting it by name
+    pending.forEach(function (row) {
+      var p = byName.get(rosterKey(row.name));
+      if (!p || !nameMayJoin(ids, p, row.wfmId, claimed.get(norm(p.badge)))) return;
+      var b = norm(p.badge);
+      if (!byProfile.has(b)) byProfile.set(b, { profile: p, rows: [] });
+      byProfile.get(b).rows.push(row);
+    });
+    byProfile.forEach(function (want) {
+      var withIds = want.rows.filter(function (r) { return r.wfmId; });
+      var split = withIds.some(function (r) { return !sameTimeclockId(r.wfmId, withIds[0].wfmId); });
+      if (split) return;             // two ids, one name: neither is guessed at
+      want.rows.forEach(function (row) { apply(row, { profile: want.profile, how: 'name' }); });
     });
     return rows;
   }
@@ -941,8 +1104,23 @@
       key: personKey(r), name: r.name, badge: r.badge || '', wfmId: r.wfmId || '',
       status: r.status, present: !!r.present,
       shift: r.shiftRaw || r.dayCode || '', location: r.location || '',
-      job: r.job || '', manager: r.manager || ''
+      job: r.job || '', manager: r.manager || '',
+      // The day the shift this row was judged against STARTED. A 1 AM pull
+      // judges a night worker against the shift that began the evening
+      // before, and that is the day its answer belongs to.
+      shiftDate: r.shiftDate || ''
     };
+  }
+
+  /* Present rows whose presence belongs to a shift that started on an EARLIER
+     day than the pull -- the tail of last night's overnight shift. They stay in
+     presentKeys, because they really were on the floor; this list says which
+     night it counts for, so it is never read as presence for tonight. */
+  function earlierShiftKeys(res) {
+    var day = res.date || (asDate(res.asOf) ? isoDate(res.asOf) : '');
+    return res.rows.filter(function (r) {
+      return r.present && r.shiftDate && day && r.shiftDate < day;
+    }).map(personKey);
   }
 
   function toCheck(res, opts) {
@@ -968,7 +1146,8 @@
          duplication is the price of the two of them having different lifetimes. */
       rows: res.rows.map(checkRow),
       exceptions: exceptions.map(checkRow),
-      presentKeys: res.rows.filter(function (r) { return r.present; }).map(personKey)
+      presentKeys: res.rows.filter(function (r) { return r.present; }).map(personKey),
+      prevShiftKeys: earlierShiftKeys(res)
     };
   }
 
@@ -981,10 +1160,12 @@
     var profiles = opts.profiles, presence = opts.presence;
     var norm = opts.normBadge || function (v) { return String(v == null ? '' : v).trim(); };
     var byName = profiles && profiles.size ? rosterNameIndex(profiles) : new Map();
-    var presenceByName = new Map();
-    if (presence && presence.people) {
-      presence.people.forEach(function (p) { presenceByName.set(p.nameKey, p); });
-    }
+    // The same links and profile timeclock ids the floor uses (opts.links).
+    var ids = profiles && profiles.size ? timeclockIndex(profiles, opts.links, norm) : null;
+    /* The uploaded schedule has only a name, so the report is reached by name
+       -- the same index coverage uses, which refuses a name two different ids
+       share rather than lending one person's id to the other. */
+    var presenceByName = presence && presence.people ? presenceIndex(presence).byName : new Map();
     return {
       periodStart: parsed.periodStart,
       periodEnd: parsed.periodEnd,
@@ -993,7 +1174,7 @@
       people: parsed.people.map(function (p) {
         var seen = presenceByName.get(p.nameKey);
         var hit = profiles && profiles.size
-          ? resolveProfile(profiles, norm, byName, seen ? seen.wfmId : '', seen ? seen.wfmIdSuffix : '', p.name)
+          ? resolveProfile(profiles, norm, byName, seen ? seen.wfmId : '', seen ? seen.wfmIdSuffix : '', p.name, ids)
           : { profile: null };
         return {
           name: p.name, nameKey: p.nameKey,
@@ -1172,21 +1353,52 @@
      A check that says nothing about someone -- not on premise AND not an
      exception, i.e. they were off shift -- is not evidence either way and is
      skipped, so an evening pull cannot mark a 1st-shift associate absent.
-     A "Present" disposition overrides the reader entirely. */
-  function resolveAttendance(day, keys) {
+     A "Present" disposition overrides the reader entirely.
+
+     Each piece of evidence counts for the day its SHIFT started, not the day
+     the pull was taken. A night worker on premise at 1 AM is finishing last
+     night's shift; counting that as presence for tonight hid tonight's no-show
+     behind a punch from the night before. A check says which of its present
+     people belong to the earlier shift (prevShiftKeys) and each exception
+     carries the shiftDate it was judged against. Checks stored before either
+     existed are read exactly as they always were.
+
+     opts.date     the day being resolved (defaults to day.date, then the first
+                   check's date)
+     opts.nextDay  the following day's stored document, whose early-morning
+                   pulls hold the tail of this day's overnight shifts */
+  function resolveAttendance(day, keys, opts) {
+    opts = opts || {};
     var set = {};
     (keys || []).forEach(function (k) { set[k] = true; });
+    var checks = (day && day.checks) || [];
+    var target = opts.date || (day && day.date) ||
+      (checks.length ? String(checks[0].asOf || '').slice(0, 10) : '');
 
     var evidence = [];
-    ((day && day.checks) || []).forEach(function (c) {
-      var onPrem = (c.presentKeys || []).some(function (k) { return set[k]; });
-      var ex = (c.exceptions || []).filter(function (e) { return set[e.key]; })[0] || null;
-      if (!onPrem && !ex) return;                 // this check knows nothing about them
+    var read = function (c, fallbackDate) {
+      var checkDate = String(c.asOf || '').slice(0, 10) || fallbackDate || '';
+      var earlier = {};
+      (c.prevShiftKeys || []).forEach(function (k) { earlier[k] = true; });
+      var prevDate = /^\d{4}-\d{2}-\d{2}$/.test(checkDate)
+        ? isoDate(shiftDays(new Date(Number(checkDate.slice(0, 4)), Number(checkDate.slice(5, 7)) - 1,
+          Number(checkDate.slice(8, 10))), -1))
+        : '';
+      var counts = function (forDate) { return !target || !forDate || forDate === target; };
+      var onPrem = (c.presentKeys || []).some(function (k) {
+        return set[k] && counts(earlier[k] ? prevDate : checkDate);
+      });
+      var ex = (c.exceptions || []).filter(function (e) {
+        return set[e.key] && counts(e.shiftDate || checkDate);
+      })[0] || null;
+      if (!onPrem && !ex) return;                 // this check knows nothing about them, for this day
       evidence.push({
         asOf: c.asOf, present: onPrem,
         status: ex ? ex.status : '', shift: ex ? ex.shift : ''
       });
-    });
+    };
+    checks.forEach(function (c) { read(c, day && day.date); });
+    if (target) ((opts.nextDay && opts.nextDay.checks) || []).forEach(function (c) { read(c, opts.nextDay.date); });
 
     var doc = documentedFor(day, keys);
     var overridden = !!(doc && doc.disposition === PRESENT_DISPOSITION);
@@ -1263,6 +1475,8 @@
     overlapOf: overlapOf,
     siteList: siteList,
     linkRoster: linkRoster,
+    timeclockIndex: timeclockIndex,
+    sameTimeclockId: sameTimeclockId,
     applyTimeOff: applyTimeOff,
     unlinkedRows: unlinkedRows,
     unlinkedAbsent: unlinkedAbsent,
@@ -1272,6 +1486,7 @@
     isoDateTime: isoDateTime,
     toCheck: toCheck,
     checkRow: checkRow,
+    earlierShiftKeys: earlierShiftKeys,
     // Stated once, so the page and the server cannot disagree about the window.
     ROW_RETENTION_DAYS: 7,
     scheduleForStorage: scheduleForStorage,

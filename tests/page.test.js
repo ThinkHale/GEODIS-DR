@@ -73,7 +73,9 @@ t('and it reached the suite, not just the reconciliation table',
   !!w.GEODISSuite.state.records && w.GEODISSuite.state.records.length===3);
 t('profile keyed by badge', !!w.GEODISSuite.profile('1001'));
 t('assignment status derived', w.GEODISSuite.profile('1002').status==='Ended');
-t('sync time reached the suite', $('.suite-nav-footer').textContent.includes('Roster synced'));
+// One freshness indicator in the header. This snapshot is months old, so it says so.
+t('sync time reached the suite', !/Roster: not loaded yet/.test($('.suite-fresh').title) &&
+  /Roster data is .* old — tell Cody/.test($('.suite-fresh').textContent));
 
 console.log('— manual status override flows through to the profile —');
 t('override applied (addBeeline -> matched)', w.GEODISSuite.profile('1003').reconciled===true);
@@ -92,7 +94,8 @@ t('suite renders its own header', $('.suite-top').closest('.suite-main')!==null)
    workbook and only read back, so the tool offers no way to add one -- a point
    balance the workbook never hears about is worse than no balance at all. */
 console.log('— attendance is read-only —');
-click($('[data-nav="attendance"]'));
+click($('[data-nav="coverage"]'));
+click($('.page-tabs [data-nav="attendance"]'));
 t('nothing offers to log an occurrence', !$('[data-add="attendance"]'));
 t('and the page says where they are logged', d.body.textContent.includes('Logged on the PLX workbook'));
 const wb=$$('a[href*="sharepoint.com"]');

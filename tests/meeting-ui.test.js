@@ -89,13 +89,18 @@ const fold = word => $$('details.meeting-fold').find(x => x.querySelector('summa
 
 setTimeout(async () => {
   console.log('— the page —');
-  const nav = $$('.suite-nav-btn').find(b => /Meeting Prep/.test(b.textContent));
-  t('a nav item', !!nav);
-  t('under Workforce admin, after Beeline Requests', !!nav && /Beeline Requests/.test((nav.previousElementSibling || {}).textContent || ''));
+  // A tab of Staffing now, beside Beeline requests, rather than a sidebar entry of its own.
+  const nav = $$('.suite-nav-btn').find(b => /Staffing/.test(b.textContent));
+  t('Staffing is lit in the sidebar', !!nav && /active/.test(nav.className));
+  t('no sidebar entry of its own', !$$('.suite-nav-btn').some(b => /Meeting Prep/.test(b.textContent)));
+  const tabs = $$('.page-tabs [data-nav]').map(b => b.textContent.trim());
+  t('a tab beside Beeline requests', tabs.join() === 'Beeline requests,Meeting prep');
+  t('and it is the selected one', $('.page-tabs [data-nav="meeting"]').getAttribute('aria-selected') === 'true');
   t('asks for the newest against the one before', asked.length >= 1 && !/since=|from=/.test(asked[0]));
 
   console.log('— the strip —');
   t('open positions: every WT List row', tile('Open positions') === '6');
+  t('and it says it is not the Staffing count', /Not the same count as Positions short/.test(noteOf('Open positions')));
   t('identified: named, not red', tile('Identified') === '2');
   t('still needed, by position', tile('Still needed') === '4' && /2 Material Handler · 2 Operator/.test(noteOf('Still needed')));
   t('on roster against expected', tile('On roster') === '3' && /3 expected/.test(noteOf('On roster')));

@@ -1,4 +1,4 @@
-/* Making a connection from the Settings → Connections list.
+/* Making a connection from the Associates → Connections list (once a Settings tab).
 
    Ways this silently did nothing, all of which look identical to the person
    clicking:
@@ -64,11 +64,11 @@ function seed(h) {
   h.d.dispatchEvent(new h.w.CustomEvent('geodis:records', { detail: { records: [
     { badge: 'B2', person: 'Someone Else Entirely', empNumber: 'E2', action: 'matched', actionLabel: 'M', reason: '', market: 'Chicago' }
   ] } }));
-  st.admin.tab = 'connections';
+  st.associatesTab = 'connections';
   st.admin.loaded = true;
 }
 async function openAndPick(h) {
-  h.w.GEODISSuite.go('settings');
+  h.w.GEODISSuite.go('associates');
   await new Promise(r => setTimeout(r, 40));
   const review = h.$('[data-link-eid]');
   if (!review) return { review: false };
@@ -87,7 +87,7 @@ async function openAndPick(h) {
 (async () => {
   /* An account with no stored record has no role, so it has no permissions --
      not even to look. The page it gets says which account it is and what to ask
-     for, rather than an empty Settings tab. */
+     for, rather than an empty Connections tab. */
   console.log('— signed in, but the account carries no role —');
   {
     const h = harness();
@@ -113,7 +113,7 @@ async function openAndPick(h) {
     await new Promise(r => setTimeout(r, 40));
     h.w.__setAuth({ ready: true, signedIn: false, email: '', account: null });
     await new Promise(r => setTimeout(r, 30));
-    h.w.GEODISSuite.go('settings');
+    h.w.GEODISSuite.go('associates');
     await new Promise(r => setTimeout(r, 40));
     t('a sign-in card, not the suite', !!h.$('[data-signin]'));
     t('no navigation to anywhere else', h.$$('.suite-nav-btn').length === 0);
@@ -144,9 +144,9 @@ async function openAndPick(h) {
       { badge: 'B3', person: 'Nowhere In Workbook', empNumber: 'E3', action: 'matched', actionLabel: 'M', reason: '', market: 'Chicago' },
       { badge: 'B4', person: 'Gone Away', empNumber: 'E4', action: 'endCrm', actionLabel: 'End', reason: '', market: 'Chicago', endDate: '2026-08-01' }
     ] } }));
-    st.admin.tab = 'connections';
+    st.associatesTab = 'connections';
     st.admin.loaded = true;
-    h.w.GEODISSuite.go('settings');
+    h.w.GEODISSuite.go('associates');
     await new Promise(r => setTimeout(r, 60));
 
     const gapRows = h.$$('.connect-gaps tbody tr');
@@ -156,7 +156,7 @@ async function openAndPick(h) {
     t('an ENDED assignment is not chased for a shift tag',
       !gapRows.some(r => r.textContent.indexOf('Gone Away') !== -1));
     t('it says the fix is at source, not a connection',
-      /adding to the site\u2019s HC tab|adding to the site/i.test(h.d.body.textContent));
+      /adding to the building\u2019s headcount tab/i.test(h.d.body.textContent));
     t('and no timeclock id is called out as the worse gap',
       /invisible to attendance/i.test(h.d.body.textContent));
     /* Someone the workbook DOES name under another spelling belongs in the
@@ -176,7 +176,7 @@ async function openAndPick(h) {
     await new Promise(r => setTimeout(r, 60));
     seed(h);
     await new Promise(r => setTimeout(r, 40));
-    h.w.GEODISSuite.go('settings');
+    h.w.GEODISSuite.go('associates');
     await new Promise(r => setTimeout(r, 60));
     const fold = h.$('.connected-fold');
     t('connected associates are behind a fold', !!fold);
@@ -194,7 +194,7 @@ async function openAndPick(h) {
     await new Promise(r => setTimeout(r, 60));
     seed(h);
     await new Promise(r => setTimeout(r, 40));
-    h.w.GEODISSuite.go('settings');
+    h.w.GEODISSuite.go('associates');
     await new Promise(r => setTimeout(r, 60));
     const fold = h.$('.connected-fold');
     t('a link to somebody off the roster opens the fold', fold && fold.open);
@@ -224,7 +224,7 @@ async function openAndPick(h) {
     h.w.__setAuth({ ready: true, signedIn: true, email: 'cody@geodis.com',
       account: { email: 'cody@geodis.com', name: 'Cody Hale', role: 'admin', enabled: true, markets: [] } });
     await new Promise(r => setTimeout(r, 30));
-    h.w.GEODISSuite.go('settings');
+    h.w.GEODISSuite.go('associates');
     await new Promise(r => setTimeout(r, 40));
     t('the person is listed to start with', h.$$('.connect-pending tbody tr').length === 1);
     await openAndPick(h);
@@ -259,8 +259,8 @@ async function openAndPick(h) {
     ] } }));
     await new Promise(r => setTimeout(r, 40));
     h.w.__setAuth({ signedIn: true, email: 'cody@geodis.com', account: { email: 'cody@geodis.com', name: 'Cody', role: 'admin', enabled: true, markets: [] } });
-    st.admin.tab = 'connections'; st.admin.loaded = true;
-    h.w.GEODISSuite.go('settings');
+    st.associatesTab = 'connections'; st.admin.loaded = true;
+    h.w.GEODISSuite.go('associates');
     await new Promise(r => setTimeout(r, 40));
 
     t('both connections are listed', h.$$('.connect-made tbody tr').length === 2);
@@ -296,8 +296,8 @@ async function openAndPick(h) {
       { badge: 'B2', person: 'Someone Else Entirely', action: 'matched', actionLabel: 'M', reason: '', market: 'Chicago' }
     ] } }));
     await new Promise(r => setTimeout(r, 40));
-    st.admin.tab = 'connections'; st.admin.loaded = true;
-    h.w.GEODISSuite.go('settings');
+    st.associatesTab = 'connections'; st.admin.loaded = true;
+    h.w.GEODISSuite.go('associates');
     await new Promise(r => setTimeout(r, 40));
     let asked = null;
     h.w.confirm = m => { asked = m; return false; };          // the person says no

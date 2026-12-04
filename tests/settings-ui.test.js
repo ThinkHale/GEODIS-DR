@@ -86,11 +86,15 @@ const signInAs = acct => w.__setAuth({ ready: true, signedIn: true, email: acct.
   console.log('— the page exists —');
   signInAs({ email: 'admin@geodis.com', name: 'The Admin', role: 'admin', enabled: true, markets: [] });
   await settle(20);
-  t('Settings is in the sidebar', !!$('[data-nav="settings"]'));
-  click($('[data-nav="settings"]'));
-  t('six sections for an admin', $$('[data-settings-tab]').length === 6);
-  t('including RC links', !!$('[data-settings-tab="links"]'));
-  t('including Connections', !!$('[data-settings-tab="connections"]'));
+  // Settings is visited rarely, so it lives in the account menu, not the sidebar.
+  t('Settings is not a sidebar entry', !$('.suite-nav [data-nav="settings"]'));
+  t('it is in the account menu', !!$('.suite-account-menu [data-nav="settings"]') &&
+    $('.suite-account-menu [data-nav="settings"]').textContent.trim() === 'Settings');
+  click($('.suite-account-menu [data-nav="settings"]'));
+  t('five sections for an admin', $$('[data-settings-tab]').length === 5);
+  t('including App settings', !!$('[data-settings-tab="links"]'));
+  t('Connections moved to Associates', !$('[data-settings-tab="connections"]'));
+  t('Locations are called Buildings', $('[data-settings-tab="locations"]').textContent === 'Buildings');
   t('opens on Account', $('[data-settings-tab="account"]').className.indexOf('primary') !== -1);
 
   console.log('— signed in as an admin —');
@@ -179,25 +183,56 @@ const signInAs = acct => w.__setAuth({ ready: true, signedIn: true, email: acct.
   t('the stored shift is listed', !!rowFor('A shift'));
   t('it says these supplement the workbook', d.body.textContent.indexOf('supplement') !== -1);
 
-  console.log('— RC links —');
+  console.log('— app settings: no RC links, one policy switch —');
   click($('[data-settings-tab="links"]'));
   await settle(60);
-  t('a base URL field is offered', !!$('[data-app-config="rcBaseUrl"]'));
-  t('and the assignment object', !!$('[data-app-config="rcAssignmentObject"]'));
-  t('it says no links show until a URL is set', d.body.textContent.indexOf('No base URL set') !== -1);
-  const urlField = $('[data-app-config="rcBaseUrl"]');
-  const configPostsBeforeChange = posts.filter(p => p.url && p.url.indexOf('appConfig=1') !== -1).length;
-  urlField.value = 'https://acme.lightning.force.com/';
-  urlField.dispatchEvent(new w.Event('change', { bubbles: true }));
-  t('editing a setting stays local until Save', posts.filter(p => p.url &&
-    p.url.indexOf('appConfig=1') !== -1).length === configPostsBeforeChange);
+  t('no RC base URL field', !$('[data-app-config="rcBaseUrl"]'));
+  t('no RC object field', !$('[data-app-config="rcAssignmentObject"]'));
+  t('the four policy fields are gone', ['attendancePolicyName', 'attendancePolicyVersion',
+    'attendancePolicyEffective', 'attendancePolicyVerifiedAt'].every(k => !$('[data-app-config="' + k + '"]')));
+  const sw = $('[data-app-config="attendancePolicyConfirmed"]');
+  t('one "Attendance policy confirmed" switch', !!sw && sw.type === 'checkbox' && !sw.checked &&
+    /Attendance policy confirmed/.test(sw.closest('label').textContent));
+  t('point levels, defaulting to 3,5,7,9', !!$('[data-app-config="attendanceBands"]') &&
+    $('[data-app-config="attendanceBands"]').placeholder === '3,5,7,9');
+  t('and when points expire', !!$('[data-app-config="attendanceRollingDays"]'));
+  const configPosts = () => posts.filter(p => p.url && p.url.indexOf('appConfig=1') !== -1);
+  const lastConfig = key => configPosts().filter(p => p.body.key === key).pop();
+  const configPostsBeforeChange = configPosts().length;
+  sw.checked = true;
+  sw.dispatchEvent(new w.Event('change', { bubbles: true }));
+  t('editing a setting stays local until Save', configPosts().length === configPostsBeforeChange);
+
+  // Point levels that do not rise are refused, and nothing is written.
+  $('[data-app-config="attendanceBands"]').value = '3,5,5,9';
   $('[data-app-config-form]').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
   await settle(60);
-  post = posts.filter(p => p.url && p.url.indexOf('appConfig=1') !== -1 &&
-    p.body.key === 'rcBaseUrl').pop();
-  t('the URL is saved', post.body.value === 'https://acme.lightning.force.com/');
-  t('under a stable id', post.body.id === 'CFG-rcBaseUrl');
-  t('with the key', post.body.key === 'rcBaseUrl');
+  t('point levels must rise', configPosts().length === configPostsBeforeChange &&
+    posts.some(p => p.alert && /Point levels/.test(p.alert)));
+
+  $('[data-app-config="attendanceBands"]').value = '2,4,6,8';
+  $('[data-app-config="attendanceRollingDays"]').value = '365';
+  $('[data-app-config-form]').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(60);
+  post = lastConfig('attendancePolicyConfirmed');
+  t('switching it on stores the date it was confirmed', !!post && /^\d{4}-\d{2}-\d{2}/.test(post.body.value));
+  t('under a stable id', post.body.id === 'CFG-attendancePolicyConfirmed');
+  t('the point levels are saved', lastConfig('attendanceBands').body.value === '2,4,6,8');
+  t('and the expiry', lastConfig('attendanceRollingDays').body.value === '365');
+  t('nothing is written for RC', !lastConfig('rcBaseUrl'));
+  t('the switch reads On after saving', $('[data-app-config="attendancePolicyConfirmed"]').checked);
+  const confirmedOn = post.body.value;
+
+  // Saving again with it still on keeps the original date.
+  $('[data-app-config-form]').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(60);
+  t('saving again keeps the original confirmation date', lastConfig('attendancePolicyConfirmed').body.value === confirmedOn);
+
+  const sw2 = $('[data-app-config="attendancePolicyConfirmed"]');
+  sw2.checked = false;
+  $('[data-app-config-form]').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(60);
+  t('switching it off stores an empty value', lastConfig('attendancePolicyConfirmed').body.value === '');
 
   /* A manager staffs their own team. That is the whole reason 'roles' is a
      separate permission from 'admin': they can hand out roles without also
@@ -207,7 +242,7 @@ const signInAs = acct => w.__setAuth({ ready: true, signedIn: true, email: acct.
   await settle(40);
   t('Locations and Shifts are not even offered', !$('[data-settings-tab="locations"]') &&
     !$('[data-settings-tab="shifts"]'));
-  t('nor RC links', !$('[data-settings-tab="links"]'));
+  t('nor App settings', !$('[data-settings-tab="links"]'));
   t('Users is', !!$('[data-settings-tab="users"]'));
   click($('[data-settings-tab="users"]'));
   await settle(60);
@@ -226,7 +261,7 @@ const signInAs = acct => w.__setAuth({ ready: true, signedIn: true, email: acct.
   await settle(40);
   t('Users is not offered', !$('[data-settings-tab="users"]'));
   t('nor Locations', !$('[data-settings-tab="locations"]'));
-  t('Connections still is — that is day-to-day work', !!$('[data-settings-tab="connections"]'));
+  t('Connections is not here — it is day-to-day work, on Associates', !$('[data-settings-tab="connections"]'));
   t('and it explains why', /needs a manager or an administrator/i.test(d.body.textContent));
 
   console.log('— a disabled admin is not an admin —');

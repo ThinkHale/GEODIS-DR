@@ -10,8 +10,6 @@
 <link rel="stylesheet" href="suite.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="reconcile-core.js"></script>
-<script src="router-core.js"></script>
-<script src="mutation-core.js"></script>
 <script src="policy-core.js"></script>
 <script src="suite-data.js"></script>
 <script src="schedule-core.js"></script>
@@ -293,8 +291,8 @@
       <svg viewBox="0 0 24 24" fill="none"><path d="M4 7.5l5 4.5-5 4.5M20 7.5l-5 4.5 5 4.5M13.5 4l-3 16" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </div>
     <div class="title">
-      <h1>Badge Crosscheck</h1>
-      <p>Beeline &nbsp;&#8646;&nbsp; CRM active-assignment reconciliation</p>
+      <h1>Beeline vs CRM</h1>
+      <p>Active assignments that do not match between Beeline and CRM</p>
     </div>
     <div class="spacer"></div>
     <div class="privacy"><span class="dot"></span><span><b>Private.</b> Files are read in your browser only, nothing is uploaded.</span></div>
@@ -319,7 +317,7 @@
     <div class="drop" id="drop-beeline" data-side="beeline" aria-describedby="beeline-file-hint">
       <input type="file" class="file-input sr-only" id="file-beeline" tabindex="-1" accept=".xlsx,.xls,.csv" aria-label="Select the Beeline report" aria-describedby="beeline-file-hint" />
       <div class="src-desc">
-        <div class="src"><span class="tag vms">VMS</span> Beeline: All Assignments</div>
+        <div class="src"><span class="tag vms">Beeline</span> All Assignments</div>
         <div class="hint" id="beeline-file-hint">Export from Beeline. Excel and CSV files are accepted; all markets and statuses are fine.</div>
       </div>
       <div class="filecard">
@@ -441,13 +439,13 @@
         <p class="result-count" id="result-count" role="status" aria-live="polite" aria-atomic="true"></p>
         <div class="tb-spacer"></div>
         <label class="chk" style="padding-bottom:0"><input type="checkbox" id="chk-details"> Show dates &amp; market</label>
-        <button class="btn ghost" id="btn-full" type="button" title="Export the full reconciliation">Export all</button>
+        <button class="btn ghost" id="btn-full" type="button" title="Export every row">Export all</button>
         <button class="btn primary" id="btn-action" type="button" title="Exports the rows shown after market, queue, and search filters"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 15V3m0 12l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Export shown</button>
       </div>
       <p class="sr-only" id="table-scroll-help">The results table scrolls horizontally on smaller screens.</p>
       <div class="tablewrap hide-details" id="tablewrap" role="region" tabindex="0" aria-labelledby="results-heading" aria-describedby="table-scroll-help">
         <table>
-          <caption class="sr-only">Assignment reconciliation results</caption>
+          <caption class="sr-only">Beeline vs CRM results</caption>
           <thead><tr>
             <th scope="col" data-sort="empNumber" aria-sort="none"><button class="sort-btn" type="button">Emp #<span class="arrow" aria-hidden="true"></span></button></th>
             <th scope="col" data-sort="badge" aria-sort="none"><button class="sort-btn" type="button">Badge<span class="arrow" aria-hidden="true"></span></button></th>
@@ -1195,8 +1193,8 @@ function showSyncedResults(){
   document.getElementById('upload-section').classList.add('hidden');
   document.getElementById('await-state').classList.add('hidden');
   document.getElementById('sync-banner').classList.remove('hidden');
-  document.getElementById('sync-banner-text').innerHTML =
-    'Synced automatically. Updated <b>'+esc(new Date(syncedSnapshot.updatedAt).toLocaleString())+'</b>';
+  // How old it is is said once, in the suite header beside Refresh.
+  document.getElementById('sync-banner-text').textContent = 'Loaded automatically from this morning\u2019s exports.';
   document.getElementById('results-section').classList.remove('hidden');
   populateMarketOptions();
   populateFilterOptions();

@@ -42,17 +42,28 @@ const click=el=>el.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
 setTimeout(async ()=>{
 console.log('— boot before the roster arrives —');
 t('shell renders', !!$('.suite-nav'));
-t('all twelve nav items present', $$('.suite-nav-btn').length===12);
+// Eight entries, grouped by job, down from twelve.
+t('eight nav items, not twelve', $$('.suite-nav-btn').length===8);
+t('in the order people work',
+  $$('.suite-nav-btn').map(b=>b.dataset.nav).join()===
+    'overview,tasks,coverage,timeoff,associates,reconciliation,requisitions,payroll');
+t('grouped by job', $$('.suite-nav-group-label').map(x=>x.textContent).join()==='Every day,People,Hiring and pay');
 t('Tasks sits right after Overview',
   $$('.suite-nav-btn').map(b=>b.dataset.nav)[1]==='tasks');
+t('Beeline vs CRM, not "Assignment Reconciliation"',
+  $('.suite-nav [data-nav="reconciliation"]').textContent.trim()==='Beeline vs CRM' &&
+  !d.body.textContent.includes('Assignment Reconciliation'));
+t('no Data, Settings, Attendance or Meeting Prep entries',
+  ['data','settings','attendance','meeting'].every(k=>!$('.suite-nav [data-nav="'+k+'"]')));
 t('empty roster prompts for the snapshot', d.body.textContent.includes('Waiting on the morning assignment snapshot'));
 t('no fabricated associates anywhere', !d.body.textContent.includes('James Dixon'));
 
 console.log('— roster arrives from the reconciliation view —');
 d.dispatchEvent(new w.CustomEvent('geodis:records',{detail:{records,updatedAt:'2026-08-24T11:00:00Z'}}));
-t('overview now has six workforce metrics', $$('.overview-metrics > *').length===6);
-t('active count excludes the endCrm profile', $('.metric-value').textContent==='2');
-t('sync time shown in the footer', $('.suite-nav-footer').textContent.includes('Roster synced'));
+t('overview has five action cards', $$('[data-overview-card]').length===5);
+t('active count excludes the endCrm profile',
+  $('[data-overview-stat="active"] .overview-stat-value').textContent==='2');
+t('the update time is shown once, in the header', $$('.suite-fresh').length===1 && !$('.suite-nav-footer'));
 
 console.log('— associates tab —');
 click($('[data-nav="associates"]'));
@@ -104,9 +115,12 @@ t('the occurrence cannot be removed from the profile', !$('[data-del^="attendanc
 t('nor logged from it', !$('[data-add="attendance"]'));
 t('the profile links to the workbook instead', !!$('.suite-panel a[href*="sharepoint.com"]'));
 
-console.log('— unscored associate shows no invented number —');
+console.log('— no performance score outside the profile —');
 click($('[data-nav="associates"]'));
-t('roster shows "Not scored", never a number nobody measured', d.body.textContent.includes('Not scored'));
+// Nothing supplies a score, so the roster no longer has a column for one.
+t('the roster has no Score column', !$$('.suite-table thead th').some(th=>/Score/.test(th.textContent)));
+t('and no "Not scored" filler', !d.body.textContent.includes('Not scored'));
+t('nor a "Not scored" quick filter', !$('#associate-quick option[value="unscored"]'));
 click($('[data-profile="1003"]'));
 t('profile says why there is no score', d.body.textContent.includes('No performance record'));
 
@@ -121,7 +135,9 @@ console.log('— attendance orphan warning —');
    orphan and would not warn. */
 stores.attendance.push({id:'a9',badge:'',name:'Nobody, No',date:'2026-08-24',type:'Absent',points:1});
 w.GEODISSuite.reload().then(()=>{
-  click($('[data-nav="attendance"]'));
+  w.GEODISSuite.go('attendance');
+  t('attendance is a tab of On-Premise', $('.suite-nav [data-nav="coverage"]').classList.contains('active') &&
+    $('.page-tabs [data-nav="attendance"]').getAttribute('aria-selected')==='true');
   t('orphaned import row surfaced, not dropped', d.body.textContent.includes('reach no profile'));
   console.log('— attendance is a window onto the workbook, not a form —');
   t('the logged occurrence is shown', d.body.textContent.includes('Absent'));

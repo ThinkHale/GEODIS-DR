@@ -73,18 +73,18 @@ const names = () => $$('.suite-table tbody tr').map(tr => tr.querySelectorAll('t
 
   console.log('— site / account on the roster —');
   click($('[data-nav="associates"]'));
-  t('a Site / account column exists', colIndex('Site / account') !== -1);
+  t('a Site / account column exists', colIndex('Building / account') !== -1);
   const zoe = $$('.suite-table tbody tr').find(tr => tr.textContent.indexOf('Zoe Adams') !== -1);
   t('the site number is shown', zoe.textContent.indexOf('1519') !== -1);
   t('and the account name', zoe.textContent.indexOf('LEGO SAH') !== -1);
   const none = $$('.suite-table tbody tr').find(tr => tr.textContent.indexOf('No Site') !== -1);
-  t('an untagged associate shows a dash, not a blank', none.querySelectorAll('td')[colIndex('Site / account')].textContent.trim() === '—');
+  t('an untagged associate shows a dash, not a blank', none.querySelectorAll('td')[colIndex('Building / account')].textContent.trim() === '—');
   t('the profile carries it', w.GEODISSuite.profile('b1').locationLabel === '1519 · LEGO SAH');
 
   console.log('— sorting the roster —');
   t('defaults to name ascending', names()[0].indexOf('Alan Brown') !== -1);
   click($('[data-sort="associates:location"]'));
-  let sites = column('Site / account').map(x => x.trim());
+  let sites = column('Building / account').map(x => x.trim());
   t('sorts by site', sites[0].indexOf('1502') === 0 && sites[1].indexOf('1502') === 0);
   t('1519 comes after 1502', sites[2].indexOf('1519') === 0);
   t('the untagged one sinks to the bottom', sites[3].indexOf('—') === 0);
@@ -95,7 +95,7 @@ const names = () => $$('.suite-table tbody tr').map(tr => tr.querySelectorAll('t
     locationHeader.getAttribute('aria-sort') === 'ascending');
 
   click($('[data-sort="associates:location"]'));
-  sites = column('Site / account').map(x => x.trim());
+  sites = column('Building / account').map(x => x.trim());
   t('clicking again reverses', sites[0].indexOf('1519') === 0);
   t('and the blank STILL sinks, not floats', sites[3].indexOf('—') === 0);
 
@@ -105,7 +105,9 @@ const names = () => $$('.suite-table tbody tr').map(tr => tr.querySelectorAll('t
   t('switching column starts ascending', w.GEODISSuite.state.sort.associates.dir === 1);
 
   console.log('— sorting attendance by site —');
-  click($('[data-nav="attendance"]'));
+  // Attendance is a tab of On-Premise now.
+  click($('[data-nav="coverage"]'));
+  click($('.page-tabs [data-nav="attendance"]'));
   t('attendance has a Site / account column', colIndex('Site / account') !== -1);
   t('defaults to newest first', column('Date')[0].trim() === shownDate(day(-1)));
   click($('[data-sort="attendance:location"]'));
@@ -115,14 +117,14 @@ const names = () => $$('.suite-table tbody tr').map(tr => tr.querySelectorAll('t
   click($('[data-sort="attendance:date"]'));
   t('date is sortable too', column('Date')[0].trim() === shownDate(day(-3)));
 
-  console.log('— Upcoming PTO —');
+  console.log('— Coming up (time off) —');
   click($('[data-nav="overview"]'));
-  const panel = $$('.suite-panel').find(x => x.textContent.indexOf('Upcoming PTO') !== -1);
-  t('the panel is renamed', !!panel);
+  const panel = $('.overview-timeline');
+  t('the panel says it is today and later', !!panel && panel.textContent.indexOf('Today and later') !== -1);
   t('no longer says "Time off activity"', d.body.textContent.indexOf('Time off activity') === -1);
   t('a request that already ended is excluded', panel.textContent.indexOf('Zoe Adams') === -1 ||
     panel.textContent.indexOf('VTO') !== -1);
-  t('one ending today still counts as upcoming', panel.textContent.indexOf('Alan Brown') !== -1);
+  t('one ending today still counts', panel.textContent.indexOf('Alan Brown') !== -1);
   t('a future one is included', panel.textContent.indexOf('Mia Clark') !== -1);
   const order = panel.textContent;
   t('soonest first', order.indexOf('Alan Brown') < order.indexOf('Mia Clark'));

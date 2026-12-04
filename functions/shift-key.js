@@ -36,12 +36,79 @@
     schedule: /^schedule$/i,
     supervisor: /supervisor/i
   };
+  /* Looser spellings, tried only when the exact header is absent. "Building #"
+     is also the header of the Key's LEFT table (the address list), so a loose
+     building column is taken nearest the Shift column rather than first in the
+     row -- otherwise the address list's site numbers would be read as the shift
+     map's. */
+  var KEY_COLS_LOOSE = {
+    building: /^(?:building|bldg\.?|site)\s*(?:#|no\.?|num(?:ber)?)?$/i,
+    shift: /^(?:geodis\s+)?shift\s*(?:name|label)?$/i,
+    schedule: /^(?:schedule|hours|shift\s+hours|shift\s+times?)$/i
+  };
+  // How far down the tab a header row is looked for.
+  var KEY_HEADER_ROWS = 40;
   var NAME_HEADER = /^employee\s+name$/i;
 
   function txt(v) { return v == null ? '' : String(v).trim(); }
+  // A header as text: line breaks, non-breaking and doubled spaces all become
+  // one space, because a header cell wrapped onto two lines is still the header.
+  function headerText(v) { return txt(v).replace(/[\s ]+/g, ' ').trim(); }
   function pickCol(headers, re) {
     for (var i = 0; i < headers.length; i++) if (re.test(headers[i])) return i;
     return -1;
+  }
+  // Every column whose header matches, in order.
+  function allCols(headers, re) {
+    var out = [];
+    for (var i = 0; i < headers.length; i++) if (re.test(headers[i])) out.push(i);
+    return out;
+  }
+
+  /* ---------- a sheet's real extent ----------
+     A workbook records how big each sheet is, and the sheet reader believes it.
+     Some tools that save or forward a workbook write that size short -- and a
+     Key tab whose saved size stops at the address list (columns A-F) reads as
+     having no shift map at all: "No Building and Shift columns were found", on a
+     tab that plainly has them in columns H-Q. This widens the recorded range to
+     every cell actually present, before the sheet is turned into rows.
+
+       XLSX.utils.sheet_to_json(ShiftKey.fullRange(ws), { header: 1, ... })
+
+     Returns the same sheet, so it can be used inline. No dependency on the
+     XLSX library, so this file stays usable on its own. */
+  function colNumber(letters) {
+    var n = 0;
+    for (var i = 0; i < letters.length; i++) n = n * 26 + (letters.charCodeAt(i) - 64);
+    return n - 1;
+  }
+  function colLetters(n) {
+    var s = '';
+    for (n = n + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s;
+    return s;
+  }
+  function fullRange(ws) {
+    if (!ws || typeof ws !== 'object') return ws;
+    var r0 = Infinity, c0 = Infinity, r1 = -1, c1 = -1;
+    var widen = function (r, c) {
+      if (r < r0) r0 = r;
+      if (c < c0) c0 = c;
+      if (r > r1) r1 = r;
+      if (c > c1) c1 = c;
+    };
+    var ref = String(ws['!ref'] || '').toUpperCase().match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
+    if (ref) {
+      widen(Number(ref[2]) - 1, colNumber(ref[1]));
+      widen(Number(ref[4] || ref[2]) - 1, colNumber(ref[3] || ref[1]));
+    }
+    Object.keys(ws).forEach(function (k) {
+      if (k.charAt(0) === '!') return;
+      var m = k.match(/^([A-Z]+)(\d+)$/);
+      if (m) widen(Number(m[2]) - 1, colNumber(m[1]));
+    });
+    if (r1 < 0) return ws;
+    ws['!ref'] = colLetters(c0) + (r0 + 1) + ':' + colLetters(c1) + (r1 + 1);
+    return ws;
   }
 
   /* ---------- clock strings ----------
@@ -60,31 +127,84 @@
   /* "6am-2:30pm Mon-Fri"                -> 360..870, Mon-Fri
      "Mon - Fri 8am - 4:30pm"            -> days first, same thing
      "3:30pm-12am Mon-Fri"               -> ends at midnight (1440, not 0)
-     "Sun 11am - 7:30pm / Mon - Thurs …" -> two windows; the first is returned
-                                            and `compound` is set
+     "Sun 11am - 7:30pm / Mon - Thurs …" -> two windows, each with its own days;
+                                            `compound` is set
+
+     The top-level start/end/days are the FIRST window, as they always were, so
+     anything that only ever looked at one keeps working. `windows` holds every
+     one of them. A split schedule -- "12pm-6pm (Wed) & 6am-6pm (Thur-Sat)" --
+     used to keep only Wednesday, and everybody on it read "Off" Thursday to
+     Saturday, the three days they actually work the long shift.
 
      A window is a convenience, not the point -- the shift TAG is what a profile
      carries. Anything unparseable returns null with the raw text kept, rather
      than a guessed set of hours. */
-  function parseKeySchedule(v) {
-    var raw = txt(v);
-    if (!raw) return null;
-    var compound = /[&/]|\band\b/i.test(raw);
-    var first = raw.split(/\s*(?:&|\/|\band\b)\s*/i)[0];
+  function parseWindow(part) {
     // A time range is the only thing we need out of it; the day words can sit
     // before or after, so find the times wherever they are.
-    var times = first.match(/(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?)/gi);
-    if (!times || times.length < 2) return { raw: raw, start: null, end: null, compound: compound, days: dayPart(first) };
+    var times = part.match(/(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?)/gi);
+    var days = dayPart(part);
+    if (!times || times.length < 2) return { raw: part, start: null, end: null, days: days };
     var start = parseLoose(times[0]), end = parseLoose(times[1]);
-    if (start == null || end == null) return { raw: raw, start: null, end: null, compound: compound, days: dayPart(first) };
+    if (start == null || end == null) return { raw: part, start: null, end: null, days: days };
     // "3:30pm-12am" ends AT midnight, it does not start the next day at 00:00.
     if (end === 0) end = 1440;
     var overnight = end <= start;
     if (overnight) end += 1440;
-    return {
-      raw: raw, start: start, end: end, overnight: overnight,
-      hours: (end - start) / 60, compound: compound, days: dayPart(first)
+    return { raw: part, start: start, end: end, overnight: overnight, hours: (end - start) / 60, days: days };
+  }
+  function parseKeySchedule(v) {
+    var raw = txt(v);
+    if (!raw) return null;
+    var compound = /[&/]|\band\b/i.test(raw);
+    var parts = raw.split(/\s*(?:&|\/|\band\b)\s*/i).filter(function (x) { return txt(x); });
+    if (!parts.length) parts = [raw];
+    var pieces = parts.map(parseWindow);
+    /* "6am-2pm & 3pm-6pm Mon-Fri" names its days once, for both halves; "7am-
+       3:30pm Mon & Wed" names its hours once, for both days. A piece missing
+       one borrows it from the nearest piece that has it. */
+    var nearest = function (i, has) {
+      for (var d = 1; d < pieces.length; d++) {
+        if (pieces[i + d] && has(pieces[i + d])) return pieces[i + d];
+        if (pieces[i - d] && has(pieces[i - d])) return pieces[i - d];
+      }
+      return null;
     };
+    var windows = [];
+    pieces.forEach(function (p, i) {
+      var w = { raw: p.raw, start: p.start, end: p.end, overnight: p.overnight, hours: p.hours, days: p.days };
+      if (w.start == null) {
+        var t = nearest(i, function (x) { return x.start != null; });
+        if (!t) return;
+        w.start = t.start; w.end = t.end; w.overnight = t.overnight; w.hours = t.hours;
+      }
+      if (!w.days) {
+        var d = nearest(i, function (x) { return !!x.days; });
+        if (d) w.days = d.days;
+      }
+      windows.push(w);
+    });
+    var first = windows[0];
+    if (!first) return { raw: raw, start: null, end: null, compound: compound, days: pieces[0].days, windows: [] };
+    return {
+      raw: raw, start: first.start, end: first.end, overnight: first.overnight,
+      hours: first.hours, compound: compound, days: first.days, windows: windows
+    };
+  }
+  /* The window a schedule gives for a weekday (0 = Sunday), or null when it
+     gives none. A window with no days applies every day, as a single-window
+     schedule with no days always has. Where two windows fall on one day the
+     first is used, which is the order the Key writes them in. */
+  function windowOnDay(sched, dow) {
+    if (!sched) return null;
+    var list = sched.windows && sched.windows.length ? sched.windows : (sched.start != null ? [sched] : []);
+    for (var i = 0; i < list.length; i++) {
+      var w = list[i];
+      if (w.start == null) continue;
+      var dows = parseDayRange(w.days);
+      if (!dows.length || dows.indexOf(dow) !== -1) return w;
+    }
+    return null;
   }
   function dayPart(s) {
     var m = txt(s).match(/((?:sun|mon|tue|wed|thur?|fri|sat)[a-z]*)\s*(?:-|through|to)\s*((?:sun|mon|tue|wed|thur?|fri|sat)[a-z]*)/i);
@@ -96,20 +216,45 @@
   /* ---------- the Key tab ----------
      Two independent tables sit side by side. The left one lists building
      addresses; the right one, found by its own header row, is the shift map. */
+  /* The shift map's columns in one header row, or null when the row is not its
+     header. Exact header text first, as it always was; the looser spellings
+     only where the exact one is missing. */
+  function keyHeaderCols(headers) {
+    var c = {};
+    Object.keys(KEY_COLS).forEach(function (k) { c[k] = pickCol(headers, KEY_COLS[k]); });
+    if (c.shift === -1) c.shift = pickCol(headers, KEY_COLS_LOOSE.shift);
+    if (c.shift === -1) return null;
+    if (c.building === -1) {
+      // Nearest the Shift column, preferring one to its left: the shift map
+      // reads Building ... Shift, and the address list sits further left.
+      var cands = allCols(headers, KEY_COLS_LOOSE.building);
+      cands.sort(function (a, b) {
+        var la = a < c.shift ? 0 : 1, lb = b < c.shift ? 0 : 1;
+        return la - lb || Math.abs(a - c.shift) - Math.abs(b - c.shift);
+      });
+      c.building = cands.length ? cands[0] : -1;
+    }
+    if (c.building === -1) return null;
+    if (c.schedule === -1) c.schedule = pickCol(headers, KEY_COLS_LOOSE.schedule);
+    return c;
+  }
   function parseShiftKey(aoa) {
     // accounts: "building|accountNum" -> the client's name, so an associate's
     // dept code ("1502-18845") can be shown as a place rather than a number.
     var out = { entries: [], byBuilding: {}, windows: {}, byAccount: {}, accounts: {}, warnings: [] };
     var rows = aoa || [];
     var headerRow = -1, cols = null;
-    for (var i = 0; i < Math.min(rows.length, 15); i++) {
-      var headers = (rows[i] || []).map(txt);
-      var c = {};
-      Object.keys(KEY_COLS).forEach(function (k) { c[k] = pickCol(headers, KEY_COLS[k]); });
-      if (c.building !== -1 && c.shift !== -1) { headerRow = i; cols = c; break; }
+    for (var i = 0; i < Math.min(rows.length, KEY_HEADER_ROWS); i++) {
+      var c = keyHeaderCols((rows[i] || []).map(headerText));
+      if (c) { headerRow = i; cols = c; break; }
     }
     if (headerRow === -1) {
-      out.warnings.push('No "Building" and "Shift" columns were found. Is this the "Geodis Key" tab?');
+      var widest = rows.reduce(function (n, r) { return Math.max(n, (r || []).length); }, 0);
+      out.warnings.push('No "Building" and "Shift" columns were found. Is this the "Geodis Key" tab?' +
+        (widest && widest <= 8
+          ? ' Only ' + widest + ' column(s) of it could be read, which usually means the file recorded ' +
+            'the sheet as smaller than it is -- opening it in Excel and saving it again corrects that.'
+          : ''));
       return out;
     }
 
@@ -449,13 +594,15 @@
         }
         return;
       }
-      var dows = parseDayRange(win.days);
+      // Every window the schedule states, each on its own days -- not only the
+      // first, which left a split schedule's second half reading "Off".
       var shifts = {};
       dates.forEach(function (d) {
-        if (dows.length && dows.indexOf(d.dow) === -1) return;
+        var w = windowOnDay(win, d.dow);
+        if (!w) return;
         shifts[d.iso] = {
-          raw: win.raw, start: win.start, end: win.end,
-          overnight: !!win.overnight, hours: win.hours, suspect: false
+          raw: win.raw, start: w.start, end: w.end,
+          overnight: !!w.overnight, hours: w.hours, suspect: false
         };
       });
       /* buildCoverage joins the schedule to the on-premise report on nameKey()
@@ -561,6 +708,53 @@
         source: 'PLX workbook'
       };
     });
+  }
+
+  /* ---------- what an import keeps of what is already stored ----------
+     An import replaces the workbook's own tags wholesale. A tag somebody set by
+     hand in the suite is a different thing: it is almost always a new starter
+     the workbook does not list yet, and it is the only shift they have. The
+     browser import used to drop every hand tag at its own market's sites --
+     and a new starter's hand tag usually has no site at all -- so each upload
+     quietly undid the work of tagging them. The server's import already kept
+     them; this is that rule, written once, so the two cannot disagree again.
+
+       - another market's workbook tags are left exactly as they are
+       - this market's workbook tags are replaced by the import
+       - a hand tag is kept, unless the workbook now lists the same person
+         (same EID, or same name key): two tags for one person poison each other
+         and leave them with no shift at all, and the workbook is the source
+       - a hand tag at another market's site is never this workbook's to replace
+
+     opts: { market, siteMarket (Map site -> market, optional) }
+     Returns { records: imported + kept, kept, superseded }. */
+  function mergeShiftImport(imported, existing, opts) {
+    opts = opts || {};
+    var market = opts.market;
+    var siteMarket = opts.siteMarket;
+    var otherSite = function (b) {
+      var m = siteMarket && siteMarket.get ? siteMarket.get(String(b || '').trim()) : '';
+      return !!m && !sameWorkbookMarket({ workbookMarket: workbookMarketTag(m) }, market);
+    };
+    var byEid = {}, byName = {};
+    (imported || []).forEach(function (r) {
+      if (!r) return;
+      if (r.eid) byEid[String(r.eid).trim().toUpperCase()] = true;
+      if (r.nameKey) byName[r.nameKey] = true;
+    });
+    var kept = [], superseded = [];
+    (existing || []).forEach(function (r) {
+      if (!r) return;
+      if (r.source === 'PLX workbook') {
+        if (!sameWorkbookMarket(r, market)) kept.push(r);
+        return;
+      }
+      if (r.building && otherSite(r.building)) { kept.push(r); return; }
+      var eid = String(r.eid || '').trim().toUpperCase();
+      if ((eid && byEid[eid]) || (r.nameKey && byName[r.nameKey])) { superseded.push(r); return; }
+      kept.push(r);
+    });
+    return { records: (imported || []).concat(kept), kept: kept, superseded: superseded };
   }
 
   /* ---------- the Key as records ----------
@@ -887,7 +1081,9 @@
     toRequisitionRecords: toRequisitionRecords,
     parseLoose: parseLoose,
     parseKeySchedule: parseKeySchedule,
+    windowOnDay: windowOnDay,
     parseShiftKey: parseShiftKey,
+    fullRange: fullRange,
     parseHeadcount: parseHeadcount,
     toKeyRecords: toKeyRecords,
     effectiveHours: effectiveHours,
@@ -896,6 +1092,7 @@
     windowFor: windowFor,
     accountNumOf: accountNumOf,
     toShiftRecords: toShiftRecords,
+    mergeShiftImport: mergeShiftImport,
     ACCOUNT_ALIASES: ACCOUNT_ALIASES,
     resolveAccount: resolveAccount,
     aliasWarnings: aliasWarnings,

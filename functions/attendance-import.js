@@ -15,8 +15,40 @@ function iso(v, year) {
 function cleanName(v) {
   return text(v).replace(/\s+-\s*\d+\s*(?:am|pm)?\s*$/i, '').replace(/\s+\d+\s*(?:am|pm)\s*$/i, '').trim();
 }
-function match(name, byName, rosterKey) {
-  const key = rosterKey(cleanName(name)); return key && byName.has(key) && byName.get(key) ? byName.get(key) : null;
+/* Who a row is, strongest evidence first.
+
+   The sheet carries an EID beside most names, and that EID is the person's
+   timeclock id. Somebody connected by hand in Settings > Connections -- because
+   the workbook and the roster spell their name differently -- is reachable by
+   that id and by no name rule at all. Matching on the name alone left exactly
+   those people with no badge: 0 points on their profile, and "Not on roster"
+   against every occurrence of theirs.
+
+   opts.timeclock is ScheduleCore.timeclockIndex(profiles, links): the stored
+   links and any timeclock id a profile already carries. Without it the import
+   matches by name only, as it always did.
+
+   A name never joins a row to a profile that is tied to a DIFFERENT id: two
+   people sharing a name would otherwise share a points balance. */
+function match(name, byName, rosterKey, eid, timeclock) {
+  const id = text(eid).toUpperCase();
+  if (id && timeclock) {
+    const tied = timeclock.find(id);
+    if (tied && tied.profile) return tied.profile;
+  }
+  const key = rosterKey(cleanName(name));
+  const hit = key && byName.has(key) && byName.get(key) ? byName.get(key) : null;
+  if (hit && id && timeclock) {
+    const known = timeclock.idsOf(hit.badge);
+    const suffix = v => String(v).replace(/^\d+-/, '');
+    if (known.length && !known.some(k => k === id || suffix(k) === suffix(id))) return null;
+  }
+  return hit;
+}
+// The EID column beside a name, when the header row says there is one.
+function eidCol(headers, nameCol) {
+  for (let j = nameCol + 1; j <= nameCol + 2 && j < headers.length; j++) if (/^EID$/i.test(text(headers[j]))) return j;
+  return -1;
 }
 /* GEODIS policy: PTO is 0, an absence is 1, a no-call/no-show is 2. Late and
    early-out are half an absence, which is what the suite has always used for a
@@ -32,7 +64,7 @@ function kind(comment) {
   return { type: 'Excused', points: 0 };
 }
 function event(name, date, comment, points, meta, opts) {
-  const hit = match(name, opts.byName, opts.rosterKey), k = kind(comment);
+  const hit = match(name, opts.byName, opts.rosterKey, meta.eid, opts.timeclock), k = kind(comment);
   const p = points == null ? k.points : points;
   /* The id deliberately does NOT include the file name. It used to, and a
      browser naming successive downloads "... (2).xlsx", "... (3).xlsx" meant
@@ -49,11 +81,13 @@ function parsePlx(buffer, opts) {
   if (ws) {
     const a = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, raw: false });
     [[0, '2026 Attendance'], [14, '2026 Attendance transition history']].forEach(([base, label]) => {
+      const idCol = eidCol((a[1] || []), base + 2);
       a.slice(2).forEach((r, i) => {
         const name = cleanName(r[base + 2]), date = iso(r[base + 6]); if (!name || !date) return;
         const rawPoints = num(r[base + 7]), comment = text(r[base + 8]);
         if (rawPoints == null && !comment) return;
-        events.push(event(name, date, comment, rawPoints, { source: opts.plxSource, ref: label + ' row ' + (i + 3), location: text(r[base + 1]), shift: text(r[base + 5]) }, opts));
+        events.push(event(name, date, comment, rawPoints, { source: opts.plxSource, ref: label + ' row ' + (i + 3), location: text(r[base + 1]), shift: text(r[base + 5]),
+          eid: idCol >= 0 ? text(r[idCol]) : '' }, opts));
       });
     });
   }
@@ -72,8 +106,10 @@ function parsePlx(buffer, opts) {
       if (!/Employee\s+Name/i.test(h)) return;
       const pointsCol = headers.findIndex((x, j) => j > nameCol && j <= nameCol + 5 && /Current Points/i.test(x));
       const flagCol = nameCol > 0 && /Transition|Status/i.test(headers[nameCol - 2] || '') ? nameCol - 2 : -1;
+      const idCol = eidCol(headers, nameCol);
       a.slice(2).forEach((r, i) => {
-        const name = cleanName(r[nameCol]); if (!name) return; const hit = match(name, opts.byName, opts.rosterKey);
+        const name = cleanName(r[nameCol]); if (!name) return;
+        const hit = match(name, opts.byName, opts.rosterKey, idCol >= 0 ? r[idCol] : '', opts.timeclock);
         const points = pointsCol >= 0 ? num(r[pointsCol]) : null;
         if (points != null) balances.push({ name, badge: hit ? hit.badge : '', points, sheet: sheetName, row: i + 3 });
         const flag = flagCol >= 0 ? text(r[flagCol]) : '';

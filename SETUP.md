@@ -328,8 +328,18 @@ day.
 Make it a copy of **Beeline Automation - GEODIS** (Save As), because that one
 already turns an emailed attachment into the right POST:
 
-1. **Trigger:** *When a new email arrives (V3)* on the folder the timesheet
-   email is sorted into (step 5), attachments included.
+The flow is built: **Timesheets Automation - GEODIS** (made 2026-12-04, left
+turned off until the function with `?timesheets=1` is deployed).
+
+1. **Trigger:** *When a new email arrives (V3)* on the **Beeline** folder,
+   attachments included, **Subject Filter** `30 Days Timesheet Report` (the
+   email's subject is "Geodis - 30 Days Timesheet Report"). The email comes
+   from the same Beeline sender as the assignments export, so it is expected
+   in the same folder; if it lands somewhere else, change the trigger's folder.
+
+   **Beeline Automation - GEODIS** got the matching guard the same day: its
+   Subject Filter is `All Assignments Report`, so it no longer posts any other
+   Beeline spreadsheet (such as this one) as the assignments export.
 2. **HTTP** `POST …/?timesheets=1` with the same `x-sync-key` header, body
    `{ "fileBase64": <the attachment's contentBytes> }`, exactly as the Beeline
    flow sends it.

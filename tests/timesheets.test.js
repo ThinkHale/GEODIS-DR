@@ -273,6 +273,14 @@ console.log('— through the endpoint, day by day —');
   t('without a Beeline export the report is still stored', r.code === 200 && r.body.unmatched === 3 &&
     /no badge/.test(r.body.warnings.join(' ')));
 
+  // A pull from the badge-keyed ?payroll feed in the same week is never the baseline.
+  files = { 'raw/beeline-latest.xlsx': beeBook() };
+  files[PAYROLL_DIR + '/2026-11-29.json'] = JSON.stringify({ weekEnding: '2026-11-29', closesAt: '2026-12-02T06:00:00.000Z',
+    snapshots: [{ takenAt: '2026-12-02T10:00:00.000Z', source: 'Beeline hours pull', rows: [{ badge: '215005', name: 'Ava Reed', hours: 38.5 }] }] });
+  r = await post(report(38.5, 40, 8), '2026-12-03T13:00:00Z');
+  t('another feed\'s pull is not compared against', r.body.changes === 0 &&
+    r.body.weeks.find(w => w.weekEnding === '2026-11-29').baseline === true);
+
   r = mkRes();
   await handleTimesheets({ method: 'POST', query: { timesheets: '1' }, body: { fileBase64: book(report(1, 1, 1)) }, get: () => '' }, r);
   t('no sync key, no entry', r.code === 401);

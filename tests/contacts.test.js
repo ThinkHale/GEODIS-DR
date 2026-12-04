@@ -196,5 +196,11 @@ t('and somebody not on the roster is reported', m.unmatched.length === 1);
 t('nothing is lost between the three piles',
   m.matched.length + m.ambiguous.length + m.unmatched.length === 4);
 
+console.log('— a name shared three ways —');
+{
+  const idx = C.index([{ nameKey: 'garcia jose', phone: '7735550001' },
+    { nameKey: 'garcia jose', phone: '7735550002' }, { nameKey: 'garcia jose', phone: '7735550003' }]);
+  t('a third number under an ambiguous name does not throw, and stays ambiguous', idx.byName.get('garcia jose') === null);
+}
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

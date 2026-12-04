@@ -259,6 +259,11 @@ const PAYROLL_DIR = 'payroll/periods';    // {weekEnding}.json
    periods so the queue does not have to read every week to find them. */
 const OPEN_HOUR_CHANGES_PATH = 'payroll/open-changes.json';
 const TIMESHEETS_RAW_PATH = 'raw/timesheets-latest.xlsx';   // the last 30-day timesheet report
+/* Which feed a pull came from. The timesheet report keys rows by Kronos id and
+   the older ?payroll rows feed by badge, so a pull is only ever compared with
+   the last pull from the SAME feed; across them every person would read as
+   removed under one key and added under the other. */
+const TIMESHEET_SOURCE = 'Beeline 30-day timesheet report';
 const MAX_OPEN_HOUR_CHANGES = 5000;
 const MAX_HOURS_ROWS = 20000;
 const MAX_SNAPSHOTS = 40;
@@ -1842,7 +1847,8 @@ async function handlePayroll(req, res) {
     }
   } else if (hasRows) {
     const takenAt = String(body.takenAt || new Date().toISOString()).slice(0, 40);
-    const prior = period.snapshots.length ? period.snapshots[period.snapshots.length - 1] : null;
+    const lastPull = period.snapshots.length ? period.snapshots[period.snapshots.length - 1] : null;
+    const prior = lastPull && lastPull.source !== TIMESHEET_SOURCE ? lastPull : null;
     const next = { weekEnding: week, takenAt: takenAt, rows: body.rows };
     const diff = Payroll.compareHours(prior, next, { closesAt: period.closesAt });
 
@@ -2010,7 +2016,7 @@ async function handleTimesheets(req, res) {
       location: r.location.slice(0, 200), market: r.market, submittedAt: r.submittedAt, status: ''
     }));
     const last = period.snapshots.length ? period.snapshots[period.snapshots.length - 1] : null;
-    const prior = last && Array.isArray(last.rows) ? last : null;
+    const prior = last && Array.isArray(last.rows) && last.source === TIMESHEET_SOURCE ? last : null;
     const compare = state === 'watched' && !!prior && Date.parse(prior.takenAt) >= Date.parse(period.closesAt);
     if (compare && !force) {
       const shrink = Core.shrinkCheck(prior.rows.length, rows.length);
@@ -2023,7 +2029,7 @@ async function handleTimesheets(req, res) {
     }
     const diff = Payroll.compareHours(compare ? { weekEnding: week, rows: prior.rows } : null,
       { weekEnding: week, takenAt: takenAt, rows: rows }, { closesAt: period.closesAt });
-    period.snapshots.push({ takenAt: takenAt, source: 'Beeline 30-day timesheet report', state: state, summary: diff.summary, rows: rows });
+    period.snapshots.push({ takenAt: takenAt, source: TIMESHEET_SOURCE, state: state, summary: diff.summary, rows: rows });
     period.snapshots.forEach((sn, i) => { if (i < period.snapshots.length - 1) delete sn.rows; });
     if (period.snapshots.length > MAX_SNAPSHOTS) period.snapshots = period.snapshots.slice(-MAX_SNAPSHOTS);
     if (compare && diff.changes.length) {

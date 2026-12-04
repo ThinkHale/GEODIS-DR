@@ -135,8 +135,13 @@
       if (r.eid) out.byEid.set(String(r.eid).toUpperCase(), r);
       if (r.nameKey) {
         // A name shared by two people cannot pick between them.
-        out.byName.set(r.nameKey, out.byName.has(r.nameKey) &&
-          out.byName.get(r.nameKey).phone !== r.phone ? null : r);
+        // Once ambiguous it stays ambiguous: a third record must not read a
+        // phone off the null left by the second.
+        if (!out.byName.has(r.nameKey)) out.byName.set(r.nameKey, r);
+        else {
+          var held = out.byName.get(r.nameKey);
+          if (held) out.byName.set(r.nameKey, held.phone !== r.phone ? null : r);
+        }
       }
     });
     return out;

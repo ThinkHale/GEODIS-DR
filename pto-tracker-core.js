@@ -88,14 +88,37 @@
   /* ---------- dates ----------
      The tracker is typed by hand into a shared sheet and it shows: "8/24/26",
      "13-Jul" with no year at all, and two dates crammed into one cell as
-     "6/15/2026 & 6/16/2026". Each is read for what it plainly says; a year that
-     is genuinely absent is taken from the submission date on the same row, which
-     is the only other date the row states. */
+     "6/15/2026 & 6/16/2026". Each is read for what it plainly says.
+
+     A year that is genuinely absent is worked out from a REFERENCE date on the
+     same row -- the submission date, or failing that the week ending. Taking
+     the reference's year outright was wrong at the turn of the year: "4-Jan"
+     on a request submitted 12/28/26 is January 2027, not a day eleven months
+     gone. So the year chosen is whichever of the reference's year, the one
+     before or the one after puts the date nearest the reference. A bare year
+     number still works as it always did, for callers that only have that. */
   var MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
   function pad(n) { return String(n).padStart(2, '0'); }
   function iso(y, m, d) { return y + '-' + pad(m) + '-' + pad(d); }
+  function dayNum(y, m, d) { return Math.round(Date.UTC(y, m - 1, d) / 86400000); }
 
-  function parseOneDate(v, contextYear) {
+  // context: a year (2026) or a reference date ('2026-12-28'). Returns a year.
+  function yearNear(month, day, context) {
+    if (typeof context === 'number') return context || 0;
+    var m = String(context || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return 0;
+    var ry = Number(m[1]), ref = dayNum(ry, Number(m[2]), Number(m[3]));
+    var best = 0, bestGap = Infinity;
+    // Later year first, so an exact tie goes to the date ahead -- PTO is asked
+    // for in advance far more often than after the fact.
+    [ry + 1, ry, ry - 1].forEach(function (y) {
+      var gap = Math.abs(dayNum(y, month, day) - ref);
+      if (gap < bestGap) { best = y; bestGap = gap; }
+    });
+    return best;
+  }
+
+  function parseOneDate(v, context) {
     var s = str(v);
     if (!s || /^n\/?a$/i.test(s)) return null;
     if (v instanceof Date && !isNaN(v.getTime())) return iso(v.getFullYear(), v.getMonth() + 1, v.getDate());
@@ -110,36 +133,77 @@
     // "13-Jul": a day and a month, and no year anywhere in the cell.
     m = s.match(/^(\d{1,2})-([A-Za-z]{3})/);
     if (m && MONTHS[m[2].toLowerCase()]) {
-      if (!contextYear) return null;
-      return iso(contextYear, MONTHS[m[2].toLowerCase()], Number(m[1]));
+      var month = MONTHS[m[2].toLowerCase()], day = Number(m[1]);
+      var year = yearNear(month, day, context);
+      if (!year) return null;
+      return iso(year, month, day);
     }
     return null;
   }
 
   // One cell can hold more than one date. Returns every date it states, in order.
-  function parseDates(v, contextYear) {
+  function parseDates(v, context) {
     var s = str(v);
     if (!s) return [];
     return s.split(/\s*(?:&|,| and | \+ )\s*/i)
-      .map(function (part) { return parseOneDate(part, contextYear); })
+      .map(function (part) { return parseOneDate(part, context); })
       .filter(Boolean);
   }
-  function yearOf(isoDate) {
-    var m = String(isoDate || '').match(/^(\d{4})/);
-    return m ? Number(m[1]) : 0;
+
+  /* Dates listed in one cell, grouped into runs of consecutive calendar days.
+     "6/15 & 6/16" is one run of two days; "12/7 & 12/9" is two runs of one,
+     because nobody asked for the 8th. */
+  function runsOf(dates) {
+    var seen = {}, sorted = (dates || []).filter(function (d) {
+      if (seen[d]) return false;
+      seen[d] = true;
+      return true;
+    }).sort();
+    var runs = [];
+    sorted.forEach(function (d) {
+      var last = runs.length ? runs[runs.length - 1] : null;
+      if (last && isoDayNum(d) - isoDayNum(last[last.length - 1]) === 1) last.push(d);
+      else runs.push([d]);
+    });
+    return runs;
+  }
+  function isoDayNum(d) {
+    var m = String(d).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? dayNum(Number(m[1]), Number(m[2]), Number(m[3])) : NaN;
   }
 
   /* ---------- status ----------
-     The tab says where a request stands; the decision column says whether it was
-     agreed. A row that is not approved keeps what it actually says rather than
-     being forced into the pipeline's vocabulary. */
+     The tab says where an APPROVED request stands; the decision column says
+     whether it was approved at all. The two must not be confused: the tab's
+     status ("Submitted to Payroll") excuses attendance points, so a row only
+     earns it when the decision plainly says yes. It used to be the fallback for
+     anything that was not a denial -- and "Pending", a blank cell and "Not
+     approved" all excused the day.
+
+       Denied      "Denied", "Rejected", "Declined", "Not approved",
+                   "Unapproved", "Disapproved", "No"
+       Cancelled   anything mentioning a cancellation
+       Completed   Processed = Yes -- payroll has paid it, whatever the tab
+       Received    "Pending", "Waiting", "TBD", a blank decision, or anything
+                   not clearly an approval: still a request, not permission
+       the tab's   "Approved", "Yes", "OK", or "... paid ..."
+
+     One exception for a blank decision: the processed tab is payroll's own list
+     of what it has paid, so a row sitting there with nothing in Status is
+     completed -- the real sheet has such rows. */
+  var DENIED = /\b(?:not|un|dis)[\s-]*approv|\bden(?:y|ied|ial)\b|\breject|\bdeclin|^no\.?$|^n$/;
+  var PENDING = /pending|waiting|await|\btbd\b|\bhold\b|\?|^n\/?a$/;
+  var APPROVED = /\bapprov(?:ed|e)?\b|^(?:y|yes|ok|okay)\.?$|\bpaid\b/;
   function statusFor(tab, decision, processed) {
-    var d = str(decision).toLowerCase();
-    if (/den(y|ied)|reject/.test(d)) return 'Denied';
+    var d = str(decision).toLowerCase().replace(/\s+/g, ' ');
+    if (DENIED.test(d)) return 'Denied';
     if (/cancel/.test(d)) return 'Cancelled';
     // "Yes" in Processed means payroll is done with it, whatever the tab.
     if (/^y(es)?$/i.test(str(processed))) return 'Completed';
-    return tab.status;
+    if (PENDING.test(d)) return 'Received';
+    if (APPROVED.test(d)) return tab.status;
+    if (!d && tab.kind === 'processed') return tab.status;
+    return 'Received';
   }
 
   /* ---------- parse ----------
@@ -184,17 +248,17 @@
         }
 
         var submitted = parseOneDate(cell(row, 'submitted'));
-        var ctxYear = yearOf(submitted) || yearOf(parseOneDate(cell(row, 'weekending')));
-        var dates = parseDates(cell(row, 'requested'), ctxYear);
-        var weekending = parseOneDate(cell(row, 'weekending'), ctxYear);
+        /* The date a yearless "4-Jan" is read against: when it was submitted,
+           or failing that the week ending, if either states its year. */
+        var reference = submitted || parseOneDate(cell(row, 'weekending')) || '';
+        var dates = parseDates(cell(row, 'requested'), reference || undefined);
+        var weekending = parseOneDate(cell(row, 'weekending'), reference || undefined);
 
         if (!dates.length) {
           out.warnings.push(sheet.name + ' row ' + (headerRow + n + 2) + ' (' + name +
             '): no usable request date' + (cell(row, 'requested') ? ' in "' + cell(row, 'requested') + '"' : '') +
             '. Imported against the week ending instead.');
         }
-        var start = dates[0] || weekending || '';
-        var end = dates.length > 1 ? dates[dates.length - 1] : start;
 
         var hoursRaw = cell(row, 'hours').replace(/,/g, '');
         var hours = hoursRaw === '' ? null : Number(hoursRaw);
@@ -204,30 +268,59 @@
           hours = null;
         }
 
+        /* One request per run of consecutive days. "12/7 & 12/9" used to become
+           a single request from the 7th to the 9th, which excused the 8th --
+           a day nobody asked for. Days that run together ("6/15 & 6/16") stay
+           one request, under the same id they always had.
+
+           The row's hours are shared across the runs by day count, so the total
+           stays what the sheet says rather than being counted once per run.
+
+           A row split this way names the id it USED to be filed under, so the
+           save replaces that old span record instead of keeping it and asking
+           somebody where it went. */
+        var runs = runsOf(dates);
+        if (!runs.length) runs = [[weekending || '']];
+        var totalDays = dates.length ? runs.reduce(function (sum, r) { return sum + r.length; }, 0) : 1;
+        var eid = cell(row, 'eid');
+        var oldStart = dates[0] || weekending || '';
+        var oldEnd = dates.length > 1 ? dates[dates.length - 1] : oldStart;
+        var oldId = requestId({ eid: eid, start: oldStart, end: oldEnd });
+        var status = statusFor(tab, cell(row, 'decision'), cell(row, 'processed'));
+
         kept++;
-        out.requests.push({
-          sheet: sheet.name,
-          kind: tab.kind,
-          branch: tab.branch,
-          row: headerRow + n + 2,
-          name: name,
-          eid: cell(row, 'eid'),
-          assignment: cell(row, 'assignment'),
-          client: client,
-          submitted: submitted || '',
-          start: start,
-          end: end,
-          dates: dates,
-          multiDay: dates.length > 1,
-          weekending: weekending || '',
-          hours: hours,
-          available: cell(row, 'available'),
-          eligibility: cell(row, 'eligibility'),
-          requestor: cell(row, 'requestor'),
-          decision: cell(row, 'decision'),
-          processed: cell(row, 'processed'),
-          notes: cell(row, 'notes'),
-          status: statusFor(tab, cell(row, 'decision'), cell(row, 'processed'))
+        runs.forEach(function (run) {
+          var share = hours == null || runs.length === 1 ? hours
+            : Math.round(hours * run.length / totalDays * 100) / 100;
+          var req = {
+            sheet: sheet.name,
+            kind: tab.kind,
+            branch: tab.branch,
+            row: headerRow + n + 2,
+            name: name,
+            eid: eid,
+            assignment: cell(row, 'assignment'),
+            client: client,
+            submitted: submitted || '',
+            start: run[0],
+            end: run[run.length - 1],
+            dates: dates.length ? run : [],
+            // Every date the cell listed, for the note -- this request may be
+            // only some of them.
+            cellDates: dates,
+            multiDay: run.length > 1,
+            weekending: weekending || '',
+            hours: share,
+            available: cell(row, 'available'),
+            eligibility: cell(row, 'eligibility'),
+            requestor: cell(row, 'requestor'),
+            decision: cell(row, 'decision'),
+            processed: cell(row, 'processed'),
+            notes: cell(row, 'notes'),
+            status: status
+          };
+          if (requestId(req) !== oldId) req.replaces = oldId;
+          out.requests.push(req);
         });
       });
 
@@ -265,7 +358,9 @@
       r.available !== '' && r.available != null ? 'Balance on the sheet: ' + r.available : '',
       r.requestor ? 'Requested by ' + r.requestor : '',
       r.assignment ? 'Assignment ' + r.assignment : '',
-      r.multiDay ? 'The sheet listed ' + r.dates.length + ' dates in one cell.' : '',
+      (r.cellDates || r.dates || []).length > 1
+        ? 'The sheet listed ' + (r.cellDates || r.dates).length + ' dates in one cell (' +
+          (r.cellDates || r.dates).join(', ') + ').' : '',
       r.sheet === r.branch ? 'Branch ' + r.branch : 'Branch ' + r.branch + ' · ' + r.sheet
     ].filter(Boolean).join(' | ').slice(0, 500);
   }
@@ -296,6 +391,8 @@
         submittedAt: r.submitted ? r.submitted + 'T00:00:00.000Z' : now.toISOString(),
         importRef: r.sheet + ' row ' + r.row
       };
+      // Only read by mergeForSave; the server does not store it.
+      if (r.replaces) rec.replaces = r.replaces;
       /* The log is written by the pipeline rather than assembled here, so an
          imported request carries the same history shape as one somebody moved by
          hand and nothing downstream has to tell them apart. */
@@ -326,12 +423,22 @@
      disappearance is reported, for a task somebody answers.
 
      A request that had already completed is left alone when it goes: the processed
-     tab is trimmed as it grows, and that is housekeeping, not a decision. */
+     tab is trimmed as it grows, and that is housekeeping, not a decision.
+
+     One record IS dropped: one filed under an id an incoming row says it
+     replaces. That is the same row, re-read -- "12/7 & 12/9" once stored as a
+     single 12/7-12/9 span and now arriving as two separate days. Keeping the
+     old span would go on excusing the 8th; reporting it would ask somebody
+     about a request that is plainly still on the sheet. If the old span had
+     been dismissed, its replacements stay dismissed too. */
   function mergeForSave(existing, imported, source) {
     source = source || 'IL Shared PTO Tracker';
     var incoming = imported || [];
-    var byId = {};
+    var byId = {}, replaced = {};
     incoming.forEach(function (r) { byId[String(r.id)] = r; });
+    incoming.forEach(function (r) {
+      if (r.replaces && !byId[String(r.replaces)]) replaced[String(r.replaces)] = true;
+    });
 
     var out = [], vanished = [], dismissed = {};
     (existing || []).forEach(function (r) {
@@ -344,11 +451,12 @@
         return;
       }
       if (byId[String(r.id)]) return;                        // still on the sheet; replaced below
+      if (replaced[String(r.id)]) return;                    // re-read under new ids; replaced below
       out.push(r);                                           // gone from the sheet, kept regardless
       if (String(r.status || '') !== 'Completed') vanished.push(r);
     });
     return { records: out.concat(incoming.filter(function (r) {
-      return !dismissed[String(r.id)];
+      return !dismissed[String(r.id)] && !(r.replaces && dismissed[String(r.replaces)]);
     })), vanished: vanished };
   }
 

@@ -160,6 +160,19 @@ t('day-month takes the tab year', H.parseDay('22-Sep', 2025).toISOString().slice
 t('Pending is no date', H.parseDay('Pending', 2026) === null && H.parseDay('2/30/26') === null);
 t('weeks start on Monday', H.weekOf('2026-10-01') === '2026-09-28' && H.weekOf('2026-09-28') === '2026-09-28' &&
   H.weekOf('2026-10-04') === '2026-09-28');
+/* Weeks are Chicago weeks. Sunday 4 Oct 2026 at 8pm in Chicago (CDT, UTC-5) is
+   Monday 01:00 UTC; reading it in UTC filed it under the next week. */
+t('a Sunday-evening Chicago upload stays in its own week', H.weekOf('2026-10-05T01:00:00Z') === '2026-09-28');
+t('Monday 00:30 Chicago is the new week', H.weekOf('2026-10-05T05:30:00Z') === '2026-10-05');
+// In winter Chicago is UTC-6: Sunday 6 Dec 2026 at 11pm CST is Monday 05:00 UTC.
+t('standard time is UTC-6', H.weekOf('2026-12-07T05:00:00Z') === '2026-11-30' &&
+  H.weekOf('2026-12-07T06:00:00Z') === '2026-12-07');
+t('a Date is an instant too', H.weekOf(new Date('2026-10-05T01:00:00Z')) === '2026-09-28');
+t('the weekly trend files a Sunday-night upload under that week', (() => {
+  const w = H.weekly([{ takenAt: '2026-10-05T01:00:00Z', sites: { 1502: { onRoster: 5, added: 1, removed: 0 } } }],
+    { now: '2026-10-06T15:00:00Z' });
+  return w[0].week === '2026-09-28' && w[0].readings === 1 && w[1].week === '2026-10-05' && w[1].readings === 0;
+})());
 
 console.log('— customers, sites and starts —');
 function keyed(o) {

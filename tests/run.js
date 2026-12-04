@@ -55,6 +55,7 @@ const SUITES = [
   { file: 'contacts.test.js', name: 'associate phone numbers', dom: false },
   { file: 'timeclock-link.test.js', name: 'connecting a timeclock id to a profile', dom: false },
   { file: 'rc-links.test.js', name: 'RC record ids for deep links', dom: false },
+  { file: 'badge-change.test.js', name: 'a badge change needs the same person, not a similar name', dom: false },
   { file: 'derived-schedule.test.js', name: 'schedule derived from the workbook', dom: false },
   { file: 'schedule-source.test.js', name: 'which schedule the floor is measured against (DOM)', dom: true },
   { file: 'report-pairing.test.js', name: 'pairing the two WFM reports', dom: false },

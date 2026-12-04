@@ -695,6 +695,55 @@
     return out;
   }
 
+  /* ---------- workbook and hand-entered orders ----------
+     Which order statuses still want people. The PLX workbook's Reqs tab has no
+     status column at all: the sync writes 'Open' when an order arrives,
+     'Filled' once somebody fills it here, and 'Closed' when it leaves the tab --
+     and a closed order keeps its quantity, because that is its history. Read as
+     "anything but Filled", every order that ever left the tab stayed short
+     forever (Chicago read 2,334 open seats against roughly 374 real ones).
+     So the rule is the other way round: only a status that means open is open.
+     Blank counts as open because a record written before the sync stamped a
+     status, or typed in with none, has never been closed. */
+  var OPEN_STATUSES = {
+    '': true, 'open': true, 'reopened': true, 're-opened': true, 'new': true,
+    'active': true, 'in progress': true, 'partially filled': true, 'partial': true
+  };
+  function isOpenStatus(v) {
+    return OPEN_STATUSES.hasOwnProperty(str(v).toLowerCase().replace(/\s+/g, ' '));
+  }
+
+  /* The market a workbook or hand-entered order belongs to. A market the
+     record already states (somebody typed it) stands. Otherwise its building is
+     a site number ("1500", "1502 - CCM"), so it goes through exactly what a
+     Beeline req's work location does: a building filed under another region in
+     reconcile-core's BUILDING_MARKETS, then Settings > Locations. Failing that,
+     the market whose workbook it came from (`workbookMarket`, which the sync
+     only writes after checking the file's sites belong there). Otherwise '' --
+     stated outright, so a reader can tell "no market" from a field nobody set,
+     and an order nobody can place is never counted in every market at once. */
+  function orderMarket(r, siteIndex) {
+    var m = str(r && r.building).match(/^(\d+)/);
+    var site = m ? m[1] : '';
+    if (str(r && r.market)) return { market: str(r.market), from: 'record', site: site };
+    var byBuilding = site && Core && Core.BUILDING_MARKETS ? Core.BUILDING_MARKETS[site] : '';
+    if (byBuilding) return { market: byBuilding, from: 'site', site: site };
+    var listed = site && siteIndex ? siteIndex.get(site) : '';
+    if (listed) return { market: listed, from: 'site', site: site };
+    if (str(r && r.workbookMarket)) return { market: str(r.workbookMarket), from: 'workbook', site: site };
+    return { market: '', from: '', site: site };
+  }
+  // A copy, so the stored record is never edited by reading it.
+  function withOrderMarket(r, siteIndex) {
+    var out = {};
+    Object.keys(r || {}).forEach(function (k) { out[k] = r[k]; });
+    var m = orderMarket(r, siteIndex);
+    out.market = m.market;
+    out.marketFrom = m.from;
+    if (!m.market && m.site) out.marketUnknownSite = m.site;
+    return out;
+  }
+
   /* Rebuild the board from what was stored, so the tab works on a cold load with
      no file in hand. The stored records are the same shape parseExport produces,
      so this goes back through buildBoard rather than reconstructing the derived
@@ -704,11 +753,21 @@
     // The PLX workbook sync writes onto the SAME record, so reconciliation is read
     // straight off it: what the workbook says about this requisition is already
     // sitting beside what Beeline says.
-    var wb = new Map(), workbookOnly = [], manual = [];
+    var wb = new Map(), workbookOnly = [], manual = [], workbookClosed = 0;
+    var orderSites = siteMarketIndex(locations);
     (reqRecords || []).forEach(function (r) {
       var fromWorkbook = r.source === 'PLX workbook';
       if (fromWorkbook) wb.set(String(r.id), r);
-      if (!r.beelineReq) { (fromWorkbook ? workbookOnly : manual).push(r); }
+      if (r.beelineReq) return;
+      /* Workbook-only orders: only the open ones are positions to fill. A
+         Closed, Filled or Cancelled one is kept in the store as history, but it
+         is not "in the PLX workbook" any more and wants nobody. */
+      if (fromWorkbook) {
+        if (isOpenStatus(r.status)) workbookOnly.push(withOrderMarket(r, orderSites));
+        else workbookClosed++;
+      } else {
+        manual.push(withOrderMarket(r, orderSites));
+      }
     });
     (reqRecords || []).forEach(function (r) {
       // A record is a Beeline req exactly when the import stamped a Request-ID on
@@ -774,6 +833,7 @@
     // it, or one left open after Beeline filled it -- either way a person settles
     // it, not this code.
     board.workbookOnly = workbookOnly;
+    board.workbookClosed = workbookClosed;
     board.manual = manual;
     return board;
   }
@@ -834,6 +894,9 @@
     toCandidateRecords: toCandidateRecords,
     candidateId: candidateId,
     fromRecords: fromRecords,
-    mergeForSave: mergeForSave
+    mergeForSave: mergeForSave,
+    OPEN_STATUSES: OPEN_STATUSES,
+    isOpenStatus: isOpenStatus,
+    orderMarket: orderMarket
   };
 });

@@ -4,9 +4,11 @@
  * say what is true now. Every upload is therefore reduced to a small snapshot of
  * the things a staffing meeting asks about, and two snapshots are compared:
  *
- *   "<site> - HC"           one row per associate on assignment, keyed by EID,
- *                           plus the Expected / Onsite / Short figures in the
- *                           header of each shift block
+ *   "<site> - HC"           one row per associate on assignment, keyed by
+ *                           timeclock id (the WFM id the workbook heads "EID";
+ *                           everywhere else in the suite EID means the CRM
+ *                           Employee Number), plus the Expected / Onsite /
+ *                           Short figures in the header of each shift block
  *   WT List / Pipeline /    one row per candidate. They move between these tabs
  *   STARTED / DNR tabs      as they progress, so a candidate is followed by name
  *                           across all of them rather than per tab. A nameless
@@ -19,8 +21,8 @@
  * from two states. The definitions are deliberately literal, so the numbers can
  * be explained in the meeting they are read out in:
  *
- *   assignment started      an EID on an HC tab that was not on any HC tab before
- *   assignment ended        an EID that has left every HC tab
+ *   assignment started      a timeclock id on an HC tab that was on no HC tab before
+ *   assignment ended        a timeclock id that has left every HC tab
  *   walkthrough scheduled   a candidate whose WT date was blank (or who is new)
  *   walkthrough rescheduled a WT date that changed from one value to another
  *   accepted for WT         a candidate row newly highlighted green
@@ -198,11 +200,41 @@
     return x.getUTCMonth() === mo && x.getUTCDate() === d ? x : null;
   }
   function isoDay(d) { return d.toISOString().slice(0, 10); }
-  // The Monday a date's week starts on, as YYYY-MM-DD.
+
+  /* The branch works Chicago time, so a week is a Chicago week. An upload at
+     8pm on a Sunday in Chicago is already Monday 01:00 in UTC, and reading the
+     week in UTC filed it under the NEXT week. Central time is UTC-6, or UTC-5
+     from the second Sunday of March (2am) to the first Sunday of November
+     (2am) -- the US rule since 2007. Worked out here rather than through Intl
+     so the answer does not depend on which time-zone data a browser ships. */
+  function nthSunday(y, mo, n) {
+    var first = new Date(Date.UTC(y, mo, 1)).getUTCDay();
+    return 1 + ((7 - first) % 7) + (n - 1) * 7;
+  }
+  function chicagoOffsetMs(ms) {
+    var y = new Date(ms - 6 * 3600000).getUTCFullYear();
+    // 2am local standard time = 08:00 UTC; 2am local daylight time = 07:00 UTC.
+    var start = Date.UTC(y, 2, nthSunday(y, 2, 2), 8);
+    var end = Date.UTC(y, 10, nthSunday(y, 10, 1), 7);
+    return (ms >= start && ms < end ? -5 : -6) * 3600000;
+  }
+  // The Chicago calendar day an instant falls on, as YYYY-MM-DD.
+  function chicagoDay(instant) {
+    var ms = instant instanceof Date ? instant.getTime()
+      : typeof instant === 'number' ? instant : Date.parse(instant);
+    if (isNaN(ms)) return '';
+    return isoDay(new Date(ms + chicagoOffsetMs(ms)));
+  }
+  /* The Monday a date's week starts on, as YYYY-MM-DD, in Chicago.
+     A plain "YYYY-MM-DD" is already a calendar day and is taken as written; a
+     timestamp or a Date is an instant and is first placed on Chicago's
+     calendar. (A day read off the workbook is passed as its YYYY-MM-DD.) */
   function weekOf(date) {
-    var d = typeof date === 'string' ? new Date(date.length === 10 ? date + 'T00:00:00Z' : date) : date;
-    if (!d || isNaN(d.getTime())) return '';
-    var day = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+    var dayStr = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date
+      : (date == null || date === '' ? '' : chicagoDay(date));
+    if (!dayStr) return '';
+    var day = new Date(dayStr + 'T00:00:00Z');
+    if (isNaN(day.getTime())) return '';
     day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
     return isoDay(day);
   }
@@ -347,7 +379,8 @@
             // Every row counts here, rehires included: this is the start log.
             var day = parseDay(cell(cells, col.startDate), yearHint);
             if (day) {
-              var k = weekOf(day) + '|' + building;
+              // A calendar day, not an instant: passed as its date so no clock moves it.
+              var k = weekOf(isoDay(day)) + '|' + building;
               starts[k] = (starts[k] || 0) + 1;
             }
           }
@@ -730,7 +763,7 @@
     opts = opts || {};
     var list = (points || []).slice().sort(function (x, y) { return String(x.takenAt).localeCompare(String(y.takenAt)); });
     if (!list.length) return [];
-    var last = weekOf(opts.now ? new Date(opts.now) : new Date());
+    var last = weekOf(opts.now != null && opts.now !== '' ? opts.now : new Date());
     var first = weekOf(list[0].takenAt);
     var weeks = [];
     for (var w = first; w <= last; w = isoDay(new Date(Date.parse(w + 'T00:00:00Z') + 7 * DAY_MS))) weeks.push(w);

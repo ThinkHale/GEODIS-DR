@@ -1977,6 +1977,11 @@
      ledger and loses its points. Showing the original struck through is the
      honest form: something WAS logged, and this is why it costs nothing. */
   function ptoPoints(a) {
+    if (a.expired && !a.excusedBy) {
+      // Older than the policy's rolling window: still on the ledger, no longer counted.
+      return '<span class="pts-void">' + esc(a.originalPoints || 0) + '</span> <b>0</b>' +
+        '<div class="sub">Aged out after ' + esc(a.expiredAfterDays || '') + ' days</div>';
+    }
     if (!a.excusedBy) return esc(a.points || 0);
     return '<span class="pts-void">' + esc(a.originalPoints || 0) + '</span> ' +
       '<b>0</b><div class="sub">' + esc(a.excusedBy.type || 'PTO') + ' approved for this day</div>';
@@ -2778,7 +2783,7 @@
         try {
           var wb = XLSX.read(buffer, { type: 'array' });
           sheets = wb.SheetNames.map(function (n) {
-            return { name: n, aoa: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }) };
+            return { name: n, aoa: XLSX.utils.sheet_to_json(ShiftKey.fullRange(wb.Sheets[n]), { header: 1, raw: false, defval: '' }) };
           });
         } catch (err) {
           state.plx.note += ' · the Geodis Key could not be read: ' + err.message;
@@ -3218,7 +3223,7 @@
       try {
         var wb = XLSX.read(e.target.result, { type: 'array' });
         var sheets = wb.SheetNames.map(function (n) {
-          return { name: n, aoa: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }) };
+          return { name: n, aoa: XLSX.utils.sheet_to_json(ShiftKey.fullRange(wb.Sheets[n]), { header: 1, raw: false, defval: '' }) };
         });
         var parsed = PtoTrackerCore.parseTracker(sheets);
         if (!parsed.sheets.length) {
@@ -6305,11 +6310,11 @@
       '<span class="meeting-sub">' + plural(c.occurrences, 'attendance occurrence') + ' logged · ' +
       plural(c.ordersChanged, 'order') + ' changed quantity</span></div>' +
       meetingTable('Assignments started', d.assignments.started, [
-        ['Name', function (r) { return r.name; }], ['EID', function (r) { return r.eid; }],
+        ['Name', function (r) { return r.name; }], ['Timeclock ID', function (r) { return r.eid; }],
         ['Site', function (r) { return r.site; }], ['Customer', function (r) { return r.customer; }],
         ['Shift', function (r) { return r.shift; }], ['Start date', function (r) { return r.startDate; }]]) +
       meetingTable('Assignments ended', d.assignments.ended, [
-        ['Name', function (r) { return r.name; }], ['EID', function (r) { return r.eid; }],
+        ['Name', function (r) { return r.name; }], ['Timeclock ID', function (r) { return r.eid; }],
         ['Site', function (r) { return r.site; }], ['Customer', function (r) { return r.customer; }],
         ['Shift', function (r) { return r.shift; }], ['Last comment', function (r) { return r.comments; }]]) +
       meetingTable('Walkthroughs scheduled', d.walkthroughs.scheduled, [

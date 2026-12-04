@@ -786,7 +786,16 @@
           throw err;
         });
       }
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      /* The server says why it refused (a workbook for the wrong market, a
+         file that is not the report it expected); that sentence is what the
+         person needs, not the status code. */
+      if (!res.ok) {
+        return res.json().catch(function () { return {}; }).then(function (d) {
+          var err = new Error((d && d.error) || ('The server could not save that (HTTP ' + res.status + ').'));
+          err.status = res.status;
+          throw err;
+        });
+      }
       return res.json();
     });
   }

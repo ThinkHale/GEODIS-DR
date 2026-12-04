@@ -94,8 +94,9 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
 
   console.log('— the tab exists —');
   t('Payroll is in the sidebar', !!$('[data-nav="payroll"]'));
-  t('after Time Off', $$('.suite-nav-btn').map(b => b.dataset.nav).indexOf('payroll') ===
-    $$('.suite-nav-btn').map(b => b.dataset.nav).indexOf('timeoff') + 1);
+  t('under Hiring and pay, after Staffing', $$('.suite-nav-btn').map(b => b.dataset.nav).indexOf('payroll') ===
+    $$('.suite-nav-btn').map(b => b.dataset.nav).indexOf('requisitions') + 1 &&
+    /Hiring and pay/.test($('[data-nav="payroll"]').closest('.suite-nav-group').textContent));
   click($('[data-nav="payroll"]'));
   t('the page renders', d.body.textContent.indexOf('Hours changes and discrepancy tracking') !== -1);
   t('two sections offered', $$('[data-payroll-tab]').length === 2);

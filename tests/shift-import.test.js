@@ -106,7 +106,7 @@ const shiftCellFor = name => {
 
   console.log('— before any import —');
   t('roster has a Shift column', colIndex('Shift') !== -1);
-  t('and a Site / account column', colIndex('Site / account') !== -1);
+  t('and a Building / account column', colIndex('Building / account') !== -1);
   t('nobody is tagged yet', shiftCellFor('Luz Grachen') === 'Set shift');
   const panel = $('.shift-import .perf-note').textContent;
   t('the panel says 0 of 3 are tagged', panel.indexOf('0 of 3 associates') === 0);
@@ -221,7 +221,7 @@ const shiftCellFor = name => {
   const gapRow = () => Array.from(
     $$('.suite-table').filter(x => /Job titles/.test(x.querySelector('thead').textContent))[0]
       .querySelectorAll('tbody tr')).filter(r => r.textContent.indexOf('LEGO') !== -1)[0];
-  t('the gap is named, not left blank', /Not stated in the Key/.test(gapRow().textContent));
+  t('the gap is named, not left blank', /No hours in the workbook/.test(gapRow().textContent));
   t('and says what it costs', /nobody on this shift can be scheduled/.test(gapRow().textContent));
   const addBtn = gapRow().querySelector('[data-shift-hours]');
   t('with a way to supply them', !!addBtn && /Add hours/.test(addBtn.textContent));

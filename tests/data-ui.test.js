@@ -1,5 +1,7 @@
-/* The Data panel exports a scoped, complete LEGO roster and refuses to turn
-   incomplete source data into an apparently authoritative spreadsheet. */
+/* The LEGO roster export -- once the whole Data page, now one row on
+   Associates, where the people it lists already are. It exports a scoped,
+   complete roster and refuses to turn incomplete source data into an
+   apparently authoritative spreadsheet. Old Data links land on it. */
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -59,7 +61,7 @@ async function fixture(options = {}) {
     const key = collection === 'timeoff' ? 'timeOff' : collection;
     return Promise.resolve({ ok: true, json: async () => ({ [key]: stores[key] || [] }) });
   };
-  const scripts = ['auth-core.js', 'tests/suite-auth-stub.js', 'suite-data.js', 'schedule-core.js',
+  const scripts = ['auth-core.js', 'tests/suite-auth-stub.js', 'reconcile-core.js', 'suite-data.js', 'schedule-core.js',
     'shift-key.js', 'pipeline-core.js', 'timeoff-core.js', 'payroll-core.js', 'tasks-core.js',
     'contacts-core.js', 'reqs-core.js', 'pto-tracker-core.js', 'roster-export-core.js', 'suite.js'];
   scripts.forEach(file => w.eval(fs.readFileSync(path.join(R, file), 'utf8')));
@@ -91,37 +93,31 @@ async function fixture(options = {}) {
   const f = await fixture();
   try {
     const { w, d, $, $$, click, change, exports, exportText } = f;
-    console.log('— Data navigation and the LEGO export —');
-    t('Data has a primary navigation entry', $$('[data-nav="data"]').some(node => node.textContent.trim() === 'Data'));
+    console.log('— the LEGO export lives on Associates —');
+    t('there is no Data page in the sidebar', !$('.suite-nav [data-nav="data"]'));
     click($('[data-nav="associates"]'));
+    t('the export sits on the Associates roster', !!$('[data-roster-export]') &&
+      /LEGO roster by shift/.test($('.roster-export').textContent));
+    t('one plainly-named button', /^Download Excel \(4\)$/.test($('[data-roster-export]').textContent.trim()));
     change('#status-filter', 'Ended');
     const search = $('#suite-search');
     search.value = 'a name that matches nobody';
     search.dispatchEvent(new w.Event('input', { bubbles: true }));
-    const shortcut = $$('[data-nav="data"]').find(node => /Export LEGO roster/.test(node.textContent));
-    t('Associates links directly to the export', !!shortcut);
-    click(shortcut);
-    t('the shortcut opens Data', w.GEODISSuite.state.view === 'data' && $('h1').textContent.trim() === 'Data');
     t('the initial status is Active', $('#data-roster-status').value === 'Active');
     t('all three assignment status choices are available',
       Array.from($('#data-roster-status').options).map(option => option.value).sort().join(',') === 'Active,Ended,all');
     t('the Excel action is enabled when sources are ready', !$('[data-roster-export]').disabled);
-    t('the preview identifies unassigned shifts', /Unassigned/.test(d.body.textContent));
-    t('unknown accounts are disclosed without guessing LEGO membership', /1 associate in this scope has no account recorded/.test(d.body.textContent));
-    const preview = $$('.data-shift-table tbody tr').map(row => Array.from(row.cells).map(cell => cell.textContent));
-    t('the preview identifies shift groups and their counts',
-      preview.some(row => row[0] === '1st' && row[1] === '2') &&
-      preview.some(row => row[0] === 'A' && row[1] === '1') &&
-      preview.some(row => row[0] === 'Unassigned' && row[1] === '1'));
+    t('unknown accounts are disclosed without guessing LEGO membership', /1 associate in this market has no account recorded/.test(d.body.textContent));
     click($('[data-roster-export]'));
     let output = exportText();
     t('active LEGO associates across markets are included',
       ['Ann Reed', 'Cal Quinn', 'Mira Ames', 'Dave Long'].every(name => output.includes(name)));
-    t('the prior Associates search and Ended filter do not truncate Data exports',
+    t('the roster search and Ended filter do not truncate the export',
       w.GEODISSuite.state.statusFilter === 'Ended' && /4 associates exported/.test($('[data-roster-feedback]').textContent));
     t('ended associates are excluded by default', !output.includes('Ben Ortiz'));
     t('CCM and unknown account associates are excluded', !output.includes('Cora Fox') && !output.includes('Una Holt'));
     t('the workbook separates shift groups into sheets', exports[0].book.SheetNames.length >= 4);
+    t('including the unassigned shift', exportText().includes('Unassigned'));
     t('the filename names scope, status, and local export date',
       exports[0].filename === 'LEGO_Associates_All_Markets_Active_' + localDate() + '.xlsx');
     t('successful export is announced visibly',
@@ -140,7 +136,6 @@ async function fixture(options = {}) {
     output = exportText();
     t('Ended exports the ended LEGO associate only', output.includes('Ben Ortiz') &&
       !['Ann Reed', 'Cal Quinn', 'Mira Ames', 'Dave Long', 'Cora Fox'].some(name => output.includes(name)));
-    t('the status filter is reflected in the URL', new URLSearchParams(w.location.search).get('status') === 'Ended');
     change('#data-roster-status', 'all');
     click($('[data-roster-export]'));
     output = exportText();
@@ -176,7 +171,7 @@ async function fixture(options = {}) {
       for (const status of ['loading', 'refreshing', 'error', 'stale', 'denied']) {
         w.SuiteData.getSourceState = source => Object.assign({}, originalSourceState(source),
           source === required ? { status, error: { message: 'Source unavailable' } } : {});
-        w.GEODISSuite.go('data');
+        w.GEODISSuite.go('associates');
         const before = exports.length;
         t('a ' + status + ' ' + required + ' source disables export', $('[data-roster-export]').disabled);
         click($('[data-roster-export]'));
@@ -185,15 +180,15 @@ async function fixture(options = {}) {
     }
     w.SuiteData.getSourceState = originalSourceState;
     w.GEODISSuite.state.storesLoaded = false;
-    w.GEODISSuite.go('data');
+    w.GEODISSuite.go('associates');
     t('initial collection loading disables export', $('[data-roster-export]').disabled);
     w.GEODISSuite.state.storesLoaded = true;
     const browserXlsx = w.XLSX;
     delete w.XLSX;
-    w.GEODISSuite.go('data');
+    w.GEODISSuite.go('associates');
     t('a missing spreadsheet library disables export', $('[data-roster-export]').disabled);
     w.XLSX = browserXlsx;
-    w.GEODISSuite.go('data');
+    w.GEODISSuite.go('associates');
     const originalWorkbook = w.RosterExportCore.workbook;
     w.RosterExportCore.workbook = () => { throw new Error('Workbook creation failed'); };
     click($('[data-roster-export]'));
@@ -220,19 +215,33 @@ async function fixture(options = {}) {
     t('signed-out users see the sign-in gate', !!$('[data-signin]'));
   } finally { f.dom.window.close(); }
 
-  console.log('— bookmarked filters restore on load and browser navigation —');
+  console.log('— an old Data bookmark lands on the export —');
   const routed = await fixture({ route: '?view=data&market=Chicago&status=Ended' });
   try {
-    t('a bookmark opens the Data panel', routed.w.GEODISSuite.state.view === 'data');
-    t('a bookmark restores status and market', routed.$('#data-roster-status').value === 'Ended' &&
+    t('?view=data opens Associates', routed.w.GEODISSuite.state.view === 'associates' &&
+      routed.$('.suite-nav [data-nav="associates"]').classList.contains('active'));
+    t('and the address bar is rewritten to it', new URLSearchParams(routed.w.location.search).get('view') === 'associates');
+    t('the bookmark still restores status and market', routed.$('#data-roster-status').value === 'Ended' &&
       routed.$('#market-picker').value === 'Chicago');
     routed.click(routed.$('[data-roster-export]'));
     t('a bookmarked export honors its filters', routed.exportText().includes('Ben Ortiz') && !routed.exportText().includes('Ann Reed'));
     routed.w.history.pushState({}, '', '?view=data&market=St.%20Louis&status=Active');
     routed.w.dispatchEvent(new routed.w.PopStateEvent('popstate'));
-    t('browser navigation restores Data filters', routed.$('#data-roster-status').value === 'Active' &&
-      routed.$('#market-picker').value === 'St. Louis');
+    t('browser navigation to an old Data link lands on Associates too',
+      routed.w.GEODISSuite.state.view === 'associates' &&
+      routed.$('#data-roster-status').value === 'Active' && routed.$('#market-picker').value === 'St. Louis');
   } finally { routed.dom.window.close(); }
+
+  console.log('— Settings › Connections moved to an Associates tab —');
+  const conn = await fixture({ route: '?view=settings&tab=connections' });
+  try {
+    t('the old Connections link opens Associates', conn.w.GEODISSuite.state.view === 'associates');
+    t('on its Connections tab', conn.w.GEODISSuite.state.associatesTab === 'connections' &&
+      conn.$('[data-associates-tab="connections"]').getAttribute('aria-selected') === 'true');
+    t('which has no export row', !conn.$('[data-roster-export]'));
+    conn.click(conn.$('[data-associates-tab="roster"]'));
+    t('Roster is one click back', !!conn.$('[data-roster-export]'));
+  } finally { conn.dom.window.close(); }
 
   console.log('— a large roster exports all matching associates —');
   const largeRecords = Array.from({ length: 275 }, (_, i) => Object.assign({}, records[0], {
@@ -240,7 +249,7 @@ async function fixture(options = {}) {
   }));
   const largeShifts = largeRecords.map(row => ({ id: 'S' + row.badge, name: row.person,
     shift: '1st', building: '1519', account: 'LEGO SAH', source: 'PLX workbook' }));
-  const large = await fixture({ route: '?view=data', records: largeRecords, shifts: largeShifts });
+  const large = await fixture({ route: '?view=associates', records: largeRecords, shifts: largeShifts });
   try {
     large.click(large.$('[data-roster-export]'));
     const book = large.exports[0].book;
@@ -251,7 +260,7 @@ async function fixture(options = {}) {
   } finally { large.dom.window.close(); }
 
   console.log('— a failed initial roster source cannot be exported —');
-  const failed = await fixture({ route: '?view=data', failShifts: true });
+  const failed = await fixture({ route: '?view=associates', failShifts: true });
   try {
     t('a source failure remains recorded', failed.w.SuiteData.getSourceState('shifts').status === 'error');
     t('the first-load failure disables export', failed.$('[data-roster-export]').disabled);

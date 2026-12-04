@@ -10,8 +10,6 @@
 <link rel="stylesheet" href="suite.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="reconcile-core.js"></script>
-<script src="router-core.js"></script>
-<script src="mutation-core.js"></script>
 <script src="policy-core.js"></script>
 <script src="suite-data.js"></script>
 <script src="schedule-core.js"></script>
@@ -293,8 +291,8 @@
       <svg viewBox="0 0 24 24" fill="none"><path d="M4 7.5l5 4.5-5 4.5M20 7.5l-5 4.5 5 4.5M13.5 4l-3 16" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </div>
     <div class="title">
-      <h1>Badge Crosscheck</h1>
-      <p>Beeline &nbsp;&#8646;&nbsp; RC active-assignment reconciliation</p>
+      <h1>Beeline vs CRM</h1>
+      <p>Active assignments that do not match between Beeline and CRM</p>
     </div>
     <div class="spacer"></div>
     <div class="privacy"><span class="dot"></span><span><b>Private.</b> Files are read in your browser only, nothing is uploaded.</span></div>
@@ -319,7 +317,7 @@
     <div class="drop" id="drop-beeline" data-side="beeline" aria-describedby="beeline-file-hint">
       <input type="file" class="file-input sr-only" id="file-beeline" tabindex="-1" accept=".xlsx,.xls,.csv" aria-label="Select the Beeline report" aria-describedby="beeline-file-hint" />
       <div class="src-desc">
-        <div class="src"><span class="tag vms">VMS</span> Beeline: All Assignments</div>
+        <div class="src"><span class="tag vms">Beeline</span> All Assignments</div>
         <div class="hint" id="beeline-file-hint">Export from Beeline. Excel and CSV files are accepted; all markets and statuses are fine.</div>
       </div>
       <div class="filecard">
@@ -347,7 +345,7 @@
                 <button class="ms-btn" id="beeline-market-button" type="button" aria-expanded="false" aria-controls="beeline-market-panel"><span class="ms-label">All markets</span><svg viewBox="0 0 10 6" fill="none" aria-hidden="true"><path d="M1 1l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
                 <div class="ms-panel hidden" id="beeline-market-panel" role="group" aria-label="Beeline markets">
                   <div class="ms-actions">
-                    <button type="button" data-act="crm" class="accent">In RC</button>
+                    <button type="button" data-act="crm" class="accent">In CRM</button>
                     <button type="button" data-act="all">All</button>
                     <button type="button" data-act="none">None</button>
                   </div>
@@ -367,16 +365,16 @@
 
     <!-- CRM -->
     <div class="drop" id="drop-crm" data-side="crm" aria-describedby="crm-file-hint">
-      <input type="file" class="file-input sr-only" id="file-crm" tabindex="-1" accept=".xlsx,.xls,.csv" aria-label="Select the RC report" aria-describedby="crm-file-hint" />
+      <input type="file" class="file-input sr-only" id="file-crm" tabindex="-1" accept=".xlsx,.xls,.csv" aria-label="Select the CRM report" aria-describedby="crm-file-hint" />
       <div class="src-desc">
-        <div class="src"><span class="tag ats">RC</span> Active GEODIS Assignments</div>
-        <div class="hint" id="crm-file-hint">Export from RC. Excel and CSV files are accepted; rows without a badge are checked by name.</div>
+        <div class="src"><span class="tag ats">CRM</span> Active GEODIS Assignments</div>
+        <div class="hint" id="crm-file-hint">Export from CRM. Excel and CSV files are accepted; rows without a badge are checked by name.</div>
       </div>
       <div class="filecard">
         <div class="fileline">
           <div class="fileicon"><svg viewBox="0 0 24 24" fill="none"><path d="M13 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V9l-6-6z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13 3v6h6" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></div>
           <div><div class="fname"></div><div class="fmeta"></div></div>
-          <button class="replace" type="button" aria-label="Replace the RC report">Replace</button>
+          <button class="replace" type="button" aria-label="Replace the CRM report">Replace</button>
         </div>
         <div class="autosum"></div>
         <details class="adv">
@@ -395,9 +393,9 @@
               <label for="crm-market-button">Markets in this report</label>
               <div class="ms">
                 <button class="ms-btn" id="crm-market-button" type="button" aria-expanded="false" aria-controls="crm-market-panel"><span class="ms-label">All markets</span><svg viewBox="0 0 10 6" fill="none" aria-hidden="true"><path d="M1 1l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-                <div class="ms-panel hidden" id="crm-market-panel" role="group" aria-label="RC markets">
+                <div class="ms-panel hidden" id="crm-market-panel" role="group" aria-label="CRM markets">
                   <div class="ms-actions">
-                    <button type="button" data-act="crm" class="accent">In RC</button>
+                    <button type="button" data-act="crm" class="accent">In CRM</button>
                     <button type="button" data-act="all">All</button>
                     <button type="button" data-act="none">None</button>
                   </div>
@@ -408,7 +406,7 @@
           </div>
         </details>
       </div>
-      <button class="cta" type="button" aria-describedby="crm-file-hint"><svg viewBox="0 0 24 24" fill="none" width="15" height="15" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5l5 5M4 20h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Choose RC file</button>
+      <button class="cta" type="button" aria-describedby="crm-file-hint"><svg viewBox="0 0 24 24" fill="none" width="15" height="15" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5l5 5M4 20h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Choose CRM file</button>
     </div>
     </div>
   </section>
@@ -441,20 +439,20 @@
         <p class="result-count" id="result-count" role="status" aria-live="polite" aria-atomic="true"></p>
         <div class="tb-spacer"></div>
         <label class="chk" style="padding-bottom:0"><input type="checkbox" id="chk-details"> Show dates &amp; market</label>
-        <button class="btn ghost" id="btn-full" type="button" title="Export the full reconciliation">Export all</button>
+        <button class="btn ghost" id="btn-full" type="button" title="Export every row">Export all</button>
         <button class="btn primary" id="btn-action" type="button" title="Exports the rows shown after market, queue, and search filters"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 15V3m0 12l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Export shown</button>
       </div>
       <p class="sr-only" id="table-scroll-help">The results table scrolls horizontally on smaller screens.</p>
       <div class="tablewrap hide-details" id="tablewrap" role="region" tabindex="0" aria-labelledby="results-heading" aria-describedby="table-scroll-help">
         <table>
-          <caption class="sr-only">Assignment reconciliation results</caption>
+          <caption class="sr-only">Beeline vs CRM results</caption>
           <thead><tr>
             <th scope="col" data-sort="empNumber" aria-sort="none"><button class="sort-btn" type="button">Emp #<span class="arrow" aria-hidden="true"></span></button></th>
             <th scope="col" data-sort="badge" aria-sort="none"><button class="sort-btn" type="button">Badge<span class="arrow" aria-hidden="true"></span></button></th>
             <th scope="col" data-sort="person" aria-sort="none"><button class="sort-btn" type="button">Person<span class="arrow" aria-hidden="true"></span></button></th>
             <th scope="col" data-sort="action" aria-sort="ascending"><button class="sort-btn" type="button">Recommended action<span class="arrow" aria-hidden="true"></span></button></th>
-            <th scope="col" data-sort="crmStart" class="detail-col" aria-sort="none"><button class="sort-btn" type="button">RC start<span class="arrow" aria-hidden="true"></span></button></th>
-            <th scope="col" data-sort="crmEnd" class="detail-col" aria-sort="none"><button class="sort-btn" type="button">RC end<span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" data-sort="crmStart" class="detail-col" aria-sort="none"><button class="sort-btn" type="button">CRM start<span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" data-sort="crmEnd" class="detail-col" aria-sort="none"><button class="sort-btn" type="button">CRM end<span class="arrow" aria-hidden="true"></span></button></th>
             <th scope="col" data-sort="beeStart" class="detail-col" aria-sort="none"><button class="sort-btn" type="button">Beeline start<span class="arrow" aria-hidden="true"></span></button></th>
             <th scope="col" data-sort="beeEnd" class="detail-col" aria-sort="none"><button class="sort-btn" type="button">Beeline end<span class="arrow" aria-hidden="true"></span></button></th>
             <th scope="col" data-sort="market" class="detail-col" aria-sort="none"><button class="sort-btn" type="button">Market<span class="arrow" aria-hidden="true"></span></button></th>
@@ -474,13 +472,13 @@
   <div id="await-state" class="empty" style="margin-top:20px" role="status" aria-live="polite">
     <svg viewBox="0 0 24 24" fill="none"><path d="M4 7.5l5 4.5-5 4.5M20 7.5l-5 4.5 5 4.5M13.5 4l-3 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
     <h3>Load both reports to run the crosscheck</h3>
-    <p>Drop the Beeline export on the left and the RC export on the right. Matching runs on badge numbers, so name differences between systems don't matter.</p>
+    <p>Drop the Beeline export on the left and the CRM export on the right. Matching runs on badge numbers, so name differences between systems don't matter.</p>
   </div>
 </main>
 
 <footer class="foot">
   <span>Matches on normalized badge numbers.</span>
-  <span class="mono">Beeline: Assignment&nbsp;ID</span><span>·</span><span class="mono">RC: Badge&nbsp;Number</span>
+  <span class="mono">Beeline: Assignment&nbsp;ID</span><span>·</span><span class="mono">CRM: Badge&nbsp;Number</span>
   <span>·</span><span>Recommendations are a starting point, always a good idea to double check anything unusual.</span>
 </footer>
 
@@ -779,7 +777,7 @@ function renderRegions(side){
   const inOther = other ? regionsOverlapping(st, otherBadgeSet(other)) : new Set();
   list.innerHTML = regions.map(r=>{
     const on=sel.has(r.region)?'checked':'';
-    const badge = inOther.has(r.region) ? '<span class="inbadge">in RC</span>' : '';
+    const badge = inOther.has(r.region) ? '<span class="inbadge">in CRM</span>' : '';
     return `<label class="ms-item"><input type="checkbox" data-reg="${esc(r.region)}" ${on}><span class="reg">${esc(r.region)}</span>${badge}<span class="rc">${r.count}</span></label>`;
   }).join('');
   const chosen=regions.filter(r=>sel.has(r.region)).map(r=>r.region);
@@ -1195,8 +1193,8 @@ function showSyncedResults(){
   document.getElementById('upload-section').classList.add('hidden');
   document.getElementById('await-state').classList.add('hidden');
   document.getElementById('sync-banner').classList.remove('hidden');
-  document.getElementById('sync-banner-text').innerHTML =
-    'Synced automatically. Updated <b>'+esc(new Date(syncedSnapshot.updatedAt).toLocaleString())+'</b>';
+  // How old it is is said once, in the suite header beside Refresh.
+  document.getElementById('sync-banner-text').textContent = 'Loaded automatically from this morning\u2019s exports.';
   document.getElementById('results-section').classList.remove('hidden');
   populateMarketOptions();
   populateFilterOptions();

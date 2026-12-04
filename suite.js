@@ -79,27 +79,39 @@
     // Something happened, but not something the policy scale scores.
     'Other': { type: 'Absent', points: 0 }
   };
+  /* The sidebar, grouped by the job somebody came to do. Pages that are a tab
+     of another page (Attendance inside On-Premise, Meeting Prep inside
+     Staffing) and Settings, which lives in the account menu, are still views
+     with their own URLs -- they are simply not entries of their own here. */
   var NAV = [
     { key: 'overview', label: 'Overview', group: '' },
-    { key: 'tasks', label: 'Tasks', group: 'Workforce operations' },
-    { key: 'associates', label: 'Associates', group: 'Workforce operations' },
-    { key: 'coverage', label: 'On-Premise', group: 'Workforce operations' },
-    { key: 'attendance', label: 'Attendance', group: 'Workforce operations' },
-    { key: 'timeoff', label: 'Time Off', group: 'Workforce operations' },
-    { key: 'payroll', label: 'Payroll', group: 'Workforce admin' },
-    { key: 'requisitions', label: 'Beeline Requests', group: 'Workforce admin' },
-    { key: 'meeting', label: 'Meeting Prep', group: 'Workforce admin' },
-    { key: 'reconciliation', label: 'Assignment Reconciliation', group: 'Workforce admin' },
-    { key: 'data', label: 'Data', group: 'Workforce admin' },
-    { key: 'settings', label: 'Settings', group: 'Workforce admin' }
+    { key: 'tasks', label: 'Tasks', group: 'Every day' },
+    { key: 'coverage', label: 'On-Premise', group: 'Every day' },
+    { key: 'timeoff', label: 'Time Off', group: 'Every day' },
+    { key: 'associates', label: 'Associates', group: 'People' },
+    { key: 'reconciliation', label: 'Beeline vs CRM', group: 'People' },
+    { key: 'requisitions', label: 'Staffing', group: 'Hiring and pay' },
+    { key: 'payroll', label: 'Payroll', group: 'Hiring and pay' }
   ];
-  var VALID_VIEWS = NAV.map(function (n) { return n.key; }).concat(['profile']);
+  var NAV_GROUPS = ['', 'Every day', 'People', 'Hiring and pay'];
+  // Which sidebar entry is lit for a view that has none of its own.
+  var NAV_PARENT = { profile: 'associates', attendance: 'coverage', meeting: 'requisitions' };
+  var VALID_VIEWS = NAV.map(function (n) { return n.key; }).concat(['profile', 'attendance', 'meeting', 'settings']);
+  /* Old links and bookmarks keep working. The Data page's one export now sits
+     on Associates, and Settings › Connections is a tab there too. */
+  function redirectRoute(view, tab) {
+    if (view === 'data') return { view: 'associates', tab: 'roster' };
+    if (view === 'settings' && tab === 'connections') return { view: 'associates', tab: 'connections' };
+    if (view === 'staffing') return { view: 'requisitions', tab: tab };
+    return { view: VALID_VIEWS.indexOf(view) === -1 ? 'overview' : view, tab: tab };
+  }
   var INITIAL_ROUTE = new URLSearchParams(location.search);
-  var initialView = INITIAL_ROUTE.get('view') || 'overview';
-  if (VALID_VIEWS.indexOf(initialView) === -1) initialView = 'overview';
-  var initialTab = INITIAL_ROUTE.get('tab') || '';
+  var initialRequested = INITIAL_ROUTE.get('view') || 'overview';
+  var initialRoute = redirectRoute(initialRequested, INITIAL_ROUTE.get('tab') || '');
+  var initialView = initialRoute.view;
+  var initialTab = initialRoute.tab || '';
   var initialPayrollTab = ['discrepancies', 'hours'].indexOf(initialTab) !== -1 ? initialTab : 'discrepancies';
-  var initialSettingsTab = ['account', 'users', 'connections', 'locations', 'shifts', 'links'].indexOf(initialTab) !== -1
+  var initialSettingsTab = ['account', 'users', 'locations', 'shifts', 'links'].indexOf(initialTab) !== -1
     ? initialTab : 'account';
 
   var state = {
@@ -120,6 +132,8 @@
        that look impossible. The filter is still there for narrowing down. */
     statusFilter: 'all',
     associateQuick: 'all',
+    // Associates › Roster, or › Connections (once a Settings tab).
+    associatesTab: initialView === 'associates' && initialTab === 'connections' ? 'connections' : 'roster',
     dataExport: { status: 'Active', feedback: '', failed: false },
     records: null,          // null = snapshot has not arrived yet
     notes: {},              // shared badge -> note, published with the roster
@@ -185,13 +199,17 @@
     return allowed.indexOf(value) !== -1 ? value : fallback;
   }
   function applyRouteFilters(params) {
-    if (state.view === 'data') {
-      state.dataExport.status = routeChoice(params, 'status', ['Active', 'Ended', 'all'], 'Active');
-      state.dataExport.feedback = '';
-    } else if (state.view === 'associates') {
+    if (state.view === 'associates') {
       state.statusFilter = routeChoice(params, 'status', ['all', 'Active', 'Ended'], 'all');
       state.associateQuick = routeChoice(params, 'quick', ['all', 'exceptions', 'points', 'missing-eid',
-        'missing-shift', 'former', 'unscored'], 'all');
+        'missing-shift', 'former'], 'all');
+      state.associatesTab = params.get('tab') === 'connections' ||
+        (params.get('view') === 'settings' && params.get('tab') === 'connections') ? 'connections' : 'roster';
+      // An old Data-page link carried the export's assignment status.
+      if (params.get('view') === 'data') {
+        state.dataExport.status = routeChoice(params, 'status', ['Active', 'Ended', 'all'], 'Active');
+      }
+      state.dataExport.feedback = '';
     } else if (state.view === 'tasks') {
       state.tasks.kind = params.get('kind') || 'all'; state.tasks.status = params.get('status') || 'all';
       state.tasks.urgency = params.get('urgency') || 'all'; state.tasks.source = params.get('source') || 'all';
@@ -366,7 +384,7 @@
 
   /* ---------- data ---------- */
   function rebuild() {
-    state.profiles = SuiteData.buildProfiles(state.records || [], {
+    var stores = {
       attendance: state.stores.attendance,
       timeOff: state.stores.timeOff,
       performance: state.stores.performance,
@@ -390,7 +408,13 @@
         return null;
       },
       notes: state.notes
-    });
+    };
+    /* The point levels and expiry set in Settings. SuiteData turns the app
+       config into a policy when it knows how; an older suite-data.js without
+       policyFromConfig keeps its built-in scale. */
+    var get = function (key) { return appConfigValue(key); };
+    stores.attendancePolicy = (SuiteData.policyFromConfig ? SuiteData.policyFromConfig(get) : null);
+    state.profiles = SuiteData.buildProfiles(state.records || [], stores);
     validateMarket();
   }
 
@@ -577,10 +601,10 @@
     return rows.filter(function (r) { return inMarket(profile(r.badge)); });
   }
   // A requisition carries its own market, and one with none is a position that
-  // has not been assigned to a branch yet -- it stays visible everywhere.
+  // has not been assigned to a branch yet -- it shows under "All markets" only.
   function requisitionsInMarket() {
     if (state.market === 'all') return state.stores.requisitions;
-    return state.stores.requisitions.filter(function (r) { return !r.market || r.market === state.market; });
+    return state.stores.requisitions.filter(function (r) { return !!r.market && r.market === state.market; });
   }
 
   /* ---------- sorting ----------
@@ -626,7 +650,6 @@
       if (state.associateQuick === 'missing-eid' && p.empNumber) return false;
       if (state.associateQuick === 'missing-shift' && p.shift) return false;
       if (state.associateQuick === 'former' && p.status !== 'Ended') return false;
-      if (state.associateQuick === 'unscored' && p.score != null) return false;
       if (!q) return true;
       return searchText(p).toLowerCase().indexOf(q) !== -1;
     });
@@ -656,21 +679,20 @@
     if (view === 'profile' && badge) params.set('badge', badge);
     if (state.market && state.market !== 'all') params.set('market', state.market);
     Object.keys(extras || {}).forEach(function (key) {
-      if (extras[key] != null && extras[key] !== '' &&
-          (extras[key] !== 'all' || (view === 'data' && key === 'status'))) params.set(key, extras[key]);
+      if (extras[key] != null && extras[key] !== '' && extras[key] !== 'all') params.set(key, extras[key]);
     });
     return '?' + params.toString();
   }
   function currentRouteExtras() {
     var extras = { q: state.query || '', record: state.highlightId || '' };
     if (state.view === 'settings') extras.tab = state.admin.tab;
-    else if (state.view === 'data') extras.status = state.dataExport.status;
     else if (state.view === 'payroll') {
       extras.tab = state.payroll.tab; extras.status = state.payroll.discrepancyStatus;
       extras.site = state.payroll.discrepancyLocation; extras.missing = state.payroll.missingDate ? '1' : '';
       extras.afterClose = state.payroll.afterCloseOnly ? '1' : ''; extras.review = state.payroll.review;
     } else if (state.view === 'associates') {
       extras.status = state.statusFilter; extras.quick = state.associateQuick;
+      extras.tab = state.associatesTab === 'connections' ? 'connections' : '';
     } else if (state.view === 'tasks') {
       extras.kind = state.tasks.kind; extras.status = state.tasks.status; extras.urgency = state.tasks.urgency;
       extras.source = state.tasks.source; extras.done = state.tasks.showDone ? '1' : '';
@@ -705,60 +727,75 @@
       '</a>';
   }
   function navHtml() {
-    var active = state.view === 'profile' ? 'associates' : state.view;
-    var groups = ['', 'Workforce operations', 'Workforce admin'];
-    var nav = groups.map(function (group) {
+    var active = NAV_PARENT[state.view] || state.view;
+    var nav = NAV_GROUPS.map(function (group) {
       var items = NAV.filter(function (n) { return n.group === group; });
       return '<div class="suite-nav-group">' +
         (group ? '<div class="suite-nav-group-label">' + esc(group) + '</div>' : '') +
         items.map(function (n) { return navItem(n, active); }).join('') + '</div>';
     }).join('');
-    var fresh = state.updatedAt ? new Date(state.updatedAt) : null;
-    var freshLabel = fresh && !isNaN(fresh.getTime())
-      ? 'Roster synced · Data through ' + fresh.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-      : 'Awaiting roster sync';
     return (state.shell.mobileOpen ? '<button class="suite-nav-backdrop" data-mobile-nav-close aria-label="Close navigation"></button>' : '') +
       '<aside class="suite-nav' + (state.shell.mobileOpen ? ' open' : '') + '" aria-label="Primary navigation">' +
       '<div class="suite-brand"><img class="suite-logo" src="' + GEODIS_LOGO_URL + '" alt="GEODIS">' +
       '<small>MANAGEMENT SUITE</small></div>' +
       '<button class="suite-nav-close" data-mobile-nav-close aria-label="Close navigation">&times;</button>' +
-      '<nav class="suite-nav-list">' + nav + '</nav>' +
-      '<div class="suite-nav-footer"><span class="source-dot"></span><b>' + esc(freshLabel) + '</b>' +
-      '<span>' + esc(state.market === 'all' ? 'All authorized markets' : state.market) + '</span></div></aside>';
+      '<nav class="suite-nav-list">' + nav + '</nav></aside>';
   }
-  function accountSourceHealth() {
-    var sources = [
-      ['Roster', state.updatedAt],
-      ['PLX workbook', state.plx.sync && state.plx.sync.syncedAt],
-      ['PTO tracker', state.ilPto.sync && state.ilPto.sync.syncedAt],
-      ['Beeline exports', state.reqSync && state.reqSync.syncedAt],
-      ['On-premise', state.coverage.capturedAt && state.coverage.capturedAt.toISOString ? state.coverage.capturedAt.toISOString() : state.coverage.capturedAt]
+
+  /* ---------- how old the data is ----------
+     ONE indicator, in the header beside Refresh. It used to be said three
+     times -- the sidebar footer, the refresh time, and a "source health" list
+     in the account menu -- and they did not always agree. Now it is one line:
+     either when everything last updated, or which feed is old and who to tell.
+     Who to tell is a person, not an automation: a manager cannot restart a
+     flow, but they can pass the word on. */
+  var DATA_CONTACT = 'Cody';
+  function freshnessSources() {
+    return [
+      { name: 'Roster', at: state.updatedAt, after: STALE_AFTER_HOURS },
+      { name: 'PLX workbook', at: state.plx.sync && state.plx.sync.syncedAt, after: STALE_AFTER_HOURS },
+      { name: 'Beeline', at: reqSyncOldest(), after: DAILY_STALE_AFTER_HOURS }
     ];
-    return '<details class="account-source-health"><summary>Data source health</summary><div>' +
-      sources.map(function (source) {
-        return '<span><b>' + esc(source[0]) + '</b><small>' + (source[1] ? esc(ageLabel(source[1])) : 'Not loaded') + '</small></span>';
-      }).join('') + '</div></details>';
+  }
+  function oldLabel(iso) { return ageLabel(iso).replace(/ ago$/, ' old'); }
+  function freshnessHtml() {
+    var sources = freshnessSources();
+    var stale = sources.filter(function (s) {
+      var h = hoursSince(s.at);
+      return h != null && h >= s.after;
+    }).sort(function (a, b) { return hoursSince(b.at) - hoursSince(a.at); });
+    var detail = sources.map(function (s) {
+      return s.name + ': ' + (s.at ? oldLabel(s.at) : 'not loaded yet');
+    }).join(' · ');
+    if (stale.length) {
+      return '<span class="suite-refresh-label suite-fresh stale" role="status" title="' + esc(detail) + '">' +
+        esc(stale[0].name + ' data is ' + oldLabel(stale[0].at) + ' — tell ' + DATA_CONTACT) + '</span>';
+    }
+    var at = state.updatedAt ? new Date(state.updatedAt) : null;
+    return '<span class="suite-refresh-label suite-fresh" title="' + esc(detail) + '">' +
+      esc(at && !isNaN(at.getTime())
+        ? 'Updated ' + at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+        : 'Loading data…') + '</span>';
   }
   function headerHtml() {
     var labels = {
-      overview: ['Overview', 'Workforce command center'],
+      overview: ['Overview', 'What needs doing today'],
       tasks: ['Tasks', 'Work that is outstanding, wherever it was raised'],
-      meeting: ['Meeting Prep', 'What changed in the PLX workbook between uploads'],
-      associates: ['Associates', 'Roster, scorecards, and profile detail'],
-      profile: ['Associate Profile', 'Assignment, attendance, time off, and performance'],
-      coverage: ['On-Premise', 'Scheduled shifts vs. who is actually on premise'],
-      attendance: ['Attendance', 'Occurrences and points'],
+      meeting: ['Staffing', 'Open positions and what changed in the PLX workbook'],
+      associates: ['Associates', 'Everyone on the roster'],
+      profile: ['Associate Profile', 'Assignment, attendance and time off'],
+      coverage: ['On-Premise', 'Who is scheduled, and who is actually here'],
+      attendance: ['On-Premise', 'Attendance occurrences and points'],
       timeoff: ['Time Off', 'PTO and VTO tracking'],
       payroll: ['Payroll', 'Hours changes and discrepancy tracking'],
-      data: ['Data', 'Workforce reports and exports'],
-      settings: ['Settings', 'Accounts, locations and shifts'],
-      requisitions: ['Beeline Requests', 'Staffing demand and fulfillment'],
-      reconciliation: ['Assignment Reconciliation', 'Beeline ⇆ RC active-assignment crosscheck']
+      settings: ['Settings', 'Accounts, buildings and shifts'],
+      requisitions: ['Staffing', 'Open Beeline requests and who is on them'],
+      reconciliation: ['Beeline vs CRM', 'Assignments that do not match between Beeline and CRM']
     };
     var x = labels[state.view] || labels.overview;
     var mkts = markets();
     var picker = mkts.length
-      ? '<label class="suite-scope"><span class="visually-hidden">Market</span><select class="suite-select suite-market" id="market-picker" aria-label="Market scope"><option value="all">All markets</option>' +
+      ? '<label class="suite-scope"><span class="visually-hidden">Market</span><select class="suite-select suite-market" id="market-picker" aria-label="Market"><option value="all">All markets</option>' +
         mkts.map(function (m) {
           return '<option value="' + esc(m) + '" ' + (state.market === m ? 'selected' : '') + '>' + esc(m) + '</option>';
         }).join('') + '</select></label>'
@@ -778,10 +815,6 @@
     var nowLabel = new Date().toLocaleDateString('en-US', {
       weekday: 'long', month: 'long', day: 'numeric', year: 'numeric'
     });
-    var refreshedAt = state.updatedAt ? new Date(state.updatedAt) : null;
-    var refreshedLabel = refreshedAt && !isNaN(refreshedAt.getTime())
-      ? 'Updated ' + refreshedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-      : 'Refresh data';
     return '<header class="suite-top">' +
       '<button class="suite-mobile-menu" data-mobile-nav-open aria-label="Open navigation" aria-expanded="' +
       (state.shell.mobileOpen ? 'true' : 'false') + '"><span></span><span></span><span></span></button>' +
@@ -790,15 +823,15 @@
       esc(nowLabel) + '</span></div><p>' + esc(x[1]) + '</p></div>' + picker +
       '<button class="suite-refresh" data-refresh aria-label="Refresh all data" title="Refresh all data"' +
       (state.shell.refreshing ? ' aria-busy="true"' : '') + '><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"/></svg><span class="source-dot"></span></button>' +
-      '<span class="suite-refresh-label">' + esc(refreshedLabel) + '</span>' +
+      freshnessHtml() +
       '<div class="suite-user" title="' + esc(who + ' · ' + role.label) + '">' +
       '<button class="suite-user-trigger" data-account-toggle aria-expanded="' + (state.shell.accountOpen ? 'true' : 'false') + '">' +
       '<span class="suite-avatar">' + esc(SuiteData.initialsOf(who)) + '</span>' +
       '<span class="suite-user-copy"><b>' + esc(who) + '</b><small>' + esc(role.label) + '</small></span></button>' +
       '<div class="suite-account-menu"' + (state.shell.accountOpen ? '' : ' hidden') + '>' +
       '<div><b>' + esc(who) + '</b><span>' + esc(role.label) + '</span></div>' +
-      accountSourceHealth() +
-      '<a href="' + routeHref('settings', '', { tab: 'account' }) + '" data-nav="settings">Account settings</a>' +
+      // Settings lives here now, not in the sidebar: it is visited rarely.
+      '<a href="' + routeHref('settings', '', { tab: 'account' }) + '" data-nav="settings" data-settings-link>Settings</a>' +
       '<button data-sign-out>Sign out</button></div></div>' + add + '</header>';
   }
 
@@ -869,9 +902,8 @@
           (v === 'all' ? 'Active and ended' : v) + '</option>';
       }).join('') + '</select>' +
       '<label class="visually-hidden" for="associate-quick">Quick filter</label><select class="suite-select" id="associate-quick">' +
-      [['all', 'All associates'], ['exceptions', 'Reconciliation exceptions'], ['points', '5+ attendance points'],
-        ['missing-eid', 'Missing EID'], ['missing-shift', 'Missing shift'], ['former', 'Former associates'],
-        ['unscored', 'Not scored']].map(function (option) {
+      [['all', 'All associates'], ['exceptions', 'Out of sync (Beeline vs CRM)'], ['points', '5+ attendance points'],
+        ['missing-eid', 'Missing EID'], ['missing-shift', 'Missing shift'], ['former', 'Former associates']].map(function (option) {
           return '<option value="' + option[0] + '"' + (state.associateQuick === option[0] ? ' selected' : '') + '>' + option[1] + '</option>';
         }).join('') + '</select></div>';
   }
@@ -1085,61 +1117,14 @@
   }
 
   /* ---------- links into RC ----------
-     RC is Salesforce, so a record id becomes a link only once we know the org's
-     domain. That is a setting rather than a constant: it differs per org, and
-     hard-coding it would mean a code change to fix a URL. With no base URL set,
-     nothing renders a broken link -- the id is simply not shown as one. */
-  /* Salesforce answers to two host names and people have both to hand: the API
-     host (employbridge.my.salesforce.com) and the Lightning host
-     (employbridge.lightning.force.com). Record pages live on the Lightning one,
-     so an API host is translated rather than refused -- whichever somebody
-     pastes, the link opens the record instead of bouncing through a redirect. */
-  function rcBase() {
-    var row = (state.stores.appConfig || []).filter(function (c) { return c.key === 'rcBaseUrl'; })[0];
-    var v = row && row.value ? String(row.value).trim() : '';
-    if (!v) return '';
-    if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
-    v = v.replace(/\/+$/, '');
-    return v.replace(/^(https:\/\/[^.\/]+)\.my\.salesforce\.com$/i, '$1.lightning.force.com');
-  }
-  function rcLink(id, object, label, cls) {
-    var base = rcBase();
-    if (!base || !id) return '';
-    return '<a class="rc-link ' + (cls || '') + '" target="_blank" rel="noopener" href="' +
-      esc(base + '/lightning/r/' + object + '/' + id + '/view') + '">' + esc(label) + ' ↗</a>';
-  }
-  function rcContactLink(p, label) { return rcLink(p.contactId, 'Contact', label || 'RC profile'); }
-
-  /* The link to somebody's assignment in RC, or why there is not one.
-
-     rcLink() returns an empty string when it cannot build a URL, and an empty
-     string on a row is indistinguishable from "there is nothing to link to".
-     There are two quite different reasons: nobody has set the RC base URL, in
-     which case EVERY link in the tool is off and an administrator has to fix it
-     once; or this particular record carries no assignment id. Saying which is
-     the difference between a setting somebody changes and a mystery. */
-  function rcAssignmentCell(p) {
-    var link = rcAssignmentLink(p, 'Open assignment in RC');
-    if (link) return '<div class="sub">' + link + '</div>';
-    // The missing base URL is reported once for the page, not once per row.
-    if (!rcBase()) return '';
-    return '<div class="sub">No RC assignment id on this record</div>';
-  }
-  /* Said once, where the links would have been. Only to somebody who can act on
-     it -- an administrator sets it, and it is in Settings, not on this page. */
-  function rcLinksOffNote() {
-    if (rcBase() || !showsProvenance()) return '';
-    return '<div class="warn-banner"><strong>Links into RC are switched off</strong>' +
-      '<p>No RC base URL is set, so nothing in the tool can link to a contact or an assignment — ' +
-      'including the assignment links on these tasks. An administrator sets it once under ' +
-      '<b>Settings → App settings</b>.</p></div>';
-  }
-  function rcAssignmentLink(p, label) {
-    // The object name for an assignment is org-specific, so it is configurable
-    // alongside the base URL rather than assumed.
-    var row = (state.stores.appConfig || []).filter(function (c) { return c.key === 'rcAssignmentObject'; })[0];
-    return rcLink(p.assignmentId, (row && row.value) || 'TR1__Closing_Report__c', label || 'RC assignment');
-  }
+     Gone. The RC (Salesforce) deep links needed a base URL and an object name
+     typed into Settings, nobody kept them current, and a dead "RC profile"
+     link is worse than none. These stay as no-ops only so the pages that still
+     call them render nothing in their place. */
+  function rcContactLink() { return ''; }
+  function rcAssignmentCell() { return ''; }
+  function rcLinksOffNote() { return ''; }
+  function rcAssignmentLink() { return ''; }
 
   /* "Former" rather than "Ended" for somebody the reconciliation has dropped
      entirely: their assignment did not just end, the roster no longer carries
@@ -1160,37 +1145,49 @@
     return '<span class="recon-chip warn" title="' + esc(p.actionReason) + '">' + esc(p.actionLabel) +
       (p.overridden ? ' · manual' : '') + '</span>';
   }
-  function scoreCell(p) {
-    if (p.score == null) return '<span class="score none">Not scored</span>';
-    return '<span class="score ' + (p.score < 80 ? 'bad' : p.score < 90 ? 'warn' : '') + '">' + p.score + '</span>';
+  /* ---------- the attendance policy ----------
+     Disciplinary standing is only shown once somebody has confirmed the point
+     levels match the approved policy. That used to take four fields (a name,
+     a version, an effective date and a verified date) that nobody knew how to
+     fill in. Now it is one switch, which stores the date it was switched on,
+     plus the two numbers the policy actually turns on: the point levels and
+     how long a point lasts. The four old fields still count if they were all
+     filled in, so nobody who confirmed it the old way has to do it again. */
+  var DEFAULT_ATTENDANCE_BANDS = '3,5,7,9';
+  function appConfigValue(key) {
+    var row = (state.stores.appConfig || []).filter(function (item) { return item.key === key; })[0];
+    return row ? String(row.value == null ? '' : row.value).trim() : '';
   }
   function policyConfig() {
-    var rows = state.stores.appConfig || [];
-    var get = function (key) {
-      var row = rows.filter(function (item) { return item.key === key; })[0];
-      return row ? String(row.value || '').trim() : '';
-    };
+    var get = appConfigValue;
     return { name: get('attendancePolicyName') || 'Attendance point scale',
       version: get('attendancePolicyVersion'), effectiveFrom: get('attendancePolicyEffective'),
-      verifiedAt: get('attendancePolicyVerifiedAt') };
+      verifiedAt: get('attendancePolicyVerifiedAt'),
+      confirmedAt: get('attendancePolicyConfirmed'),
+      bands: get('attendanceBands') || DEFAULT_ATTENDANCE_BANDS,
+      rollingDays: get('attendanceRollingDays') };
   }
   function policyVerified() {
     var meta = policyConfig();
+    if (meta.confirmedAt && !isNaN(Date.parse(meta.confirmedAt))) return true;
     return !!(meta.version && meta.effectiveFrom && meta.verifiedAt && !isNaN(Date.parse(meta.verifiedAt)));
   }
   function standingCell(p) {
     return policyVerified()
       ? '<span class="standing ' + p.standingCls + '">' + esc(p.standing) + '</span>'
-      : '<span class="score none">Policy not verified</span>';
+      : '<span class="score none">Policy not confirmed</span>';
   }
   function policyNotice() {
     var meta = policyConfig();
     if (policyVerified()) {
-      return '<div class="policy-note ok"><b>' + esc(meta.name) + '</b><span>Version ' + esc(meta.version) +
-        ' · effective ' + esc(formatDate(meta.effectiveFrom)) + ' · verified ' + esc(formatDate(meta.verifiedAt)) + '</span></div>';
+      var since = meta.confirmedAt || meta.verifiedAt;
+      return '<div class="policy-note ok"><b>Attendance policy confirmed</b><span>Point levels ' +
+        esc(meta.bands.split(',').map(function (x) { return x.trim(); }).join(' / ')) +
+        (meta.rollingDays ? ' · points expire after ' + esc(meta.rollingDays) + ' days' : '') +
+        ' · confirmed ' + esc(formatDate(since)) + '</span></div>';
     }
-    return '<div class="policy-note" role="note"><b>Policy verification required</b><span>Raw occurrences and point values are shown, ' +
-      'but disciplinary standing is withheld until an administrator records the policy version, effective date, and verification date.</span></div>';
+    return '<div class="policy-note" role="note"><b>Points (policy not confirmed)</b><span>Points are shown, ' +
+      'but warning levels are hidden until an administrator switches on <b>Attendance policy confirmed</b> in Settings.</span></div>';
   }
   function rowCap(rows, total) {
     if (total <= MAX_ROWS) return '';
@@ -1205,15 +1202,15 @@
       '<button class="suite-btn" data-nav="reconciliation">Open reconciliation</button></div></section>';
   }
 
-  /* ---------- overview ---------- */
-  function overviewPriority(value, label, detail, nav, tone, preset, action) {
-    return '<button class="overview-priority ' + (tone || '') + '" data-nav="' + nav + '"' +
-      (preset ? ' data-overview-preset="' + esc(preset) + '"' : '') + '>' +
-      '<span class="priority-level"><span class="priority-mark" aria-hidden="true"></span>' +
-      '<span>' + (tone === 'clear' ? 'Clear' : 'High') + '</span></span><strong>' + esc(value) + '</strong>' +
-      '<span class="priority-copy"><b>' + esc(label) + '</b><small>' + esc(detail) + '</small></span>' +
-      '<span class="priority-action" aria-hidden="true">' + esc(action || 'Review') + '</span></button>';
-  }
+  /* ---------- overview ----------
+     Five things somebody running the branch acts on, each a count and ONE
+     button that opens the page already filtered to exactly those rows. Under
+     them, three headline numbers -- one definition each, the same one every
+     other page uses -- and what is coming up from today on.
+
+     It used to say the same thing three times (priorities, an action summary
+     and a hidden "compatibility" copy), offered two competing headcounts, and
+     counted closed workbook requests as open in every market. */
   function timelineItem(item) {
     var content = '<span class="timeline-dot ' + esc(item.tone || '') + '" aria-hidden="true"></span>' +
       '<span class="timeline-copy"><span class="timeline-when">' + esc(item.when) + '</span>' +
@@ -1223,171 +1220,158 @@
         content + '</button>'
       : '<div class="timeline-event">' + content + '</div>') + '</li>';
   }
-  function actionSummaryItem(value, label, nav, tone, preset) {
-    return '<button class="action-summary-item ' + (tone || '') + '" data-nav="' + nav + '"' +
-      (preset ? ' data-overview-preset="' + esc(preset) + '"' : '') + '>' +
-      '<strong>' + esc(value) + '</strong><span>' + esc(label) + '</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 5l7 7-7 7"/></svg></button>';
+  function overviewCard(key, value, title, detail, nav, preset, action, tone) {
+    return '<article class="overview-card ' + (tone || '') + '" data-overview-card="' + esc(key) + '">' +
+      '<div class="overview-card-count">' + esc(value) + '</div>' +
+      '<h2 class="overview-card-title">' + esc(title) + '</h2>' +
+      '<p class="overview-card-detail">' + esc(detail) + '</p>' +
+      '<button type="button" class="suite-btn' + (tone === 'attention' ? ' primary' : '') + '" data-nav="' + esc(nav) + '"' +
+      ' data-overview-preset="' + esc(preset) + '">' + esc(action) + '</button></article>';
   }
-  function snapshotStat(label, value, note) {
-    return '<div class="snapshot-stat"><div class="metric-label">' + esc(label) + '</div>' +
-      '<div class="metric-value">' + esc(value) + '</div><div class="metric-note">' + esc(note) + '</div></div>';
+  function overviewStat(key, label, value, note) {
+    return '<div class="overview-stat" data-overview-stat="' + esc(key) + '"><div class="overview-stat-label">' +
+      esc(label) + '</div><div class="overview-stat-value">' + esc(value) + '</div>' +
+      '<div class="overview-stat-note">' + esc(note) + '</div></div>';
   }
-  function overview() {
-    if (!state.records) return needsRoster();
-    // Everything below is scoped to the selected market -- see profilesInMarket().
-    var all = profilesInMarket();
+  /* Who on today's saved on-premise checks is on shift and not here. Read from
+     the stored checks, so it is the same answer for everybody, not only for
+     whoever uploaded the latest report in their own browser. */
+  function notOnSiteToday() {
+    var day = state.coverage.storedDay;
+    if (!day || !(day.checks || []).length) return null;
+    return profilesInMarket().filter(function (p) {
+      if (p.former || p.status !== 'Active') return false;
+      var a = ScheduleCore.resolveAttendance(day, ScheduleCore.profileKeys(p));
+      return a.checks > 0 && !a.present && a.status === 'missing';
+    }).length;
+  }
+  // The same rows Payroll's "Anything still open" filter shows.
+  function openPayrollIssues() {
+    var discrepancies = (state.stores.discrepancies || []).filter(function (dsc) {
+      var p = profile(dsc.badge);
+      if (p ? !inMarket(p) : state.market !== 'all' && dsc.badge) return false;
+      return PayrollCore.pipeline.needsAction(dsc.status);
+    }).length;
+    return discrepancies + payrollTasks().filter(TasksCore.isOpen).length;
+  }
+  function overviewCounts() {
+    var current = profilesInMarket().filter(function (p) { return !p.former; });
     var timeOff = byBadgeInMarket(state.stores.timeOff);
-    /* Beeline requests come off the board, not the raw records. The import
-       writes beelineOpenings/hired, namespaced away from the openings/filled the
-       PLX workbook sync owns, so reading the records directly saw only the
-       handful of requests the workbook also lists and understated the shortfall
-       by hundreds of seats. */
-    var reqBoardAll = reqBoard();
-    var reqRows = reqBoardInMarket(reqBoardAll);
-    var reqSummary = summarizeVisible(reqRows);
-    var otherReqRows = otherReqs(reqBoardAll, 'workbook').concat(otherReqs(reqBoardAll, 'manual'));
-    var active = all.filter(function (p) { return p.status === 'Active'; });
-    var exceptions = all.filter(function (p) { return !p.reconciled; }).length;
-    var pending = timeOff.filter(function (t) { return TimeOffCore.needsAction(t.status); }).length;
-    /* Seats still to fill, from EVERY source. A request the PLX workbook has and
-       Beeline does not is still a position somebody has to fill, so leaving it out
-       of the queue would repeat the bug this figure was just fixed for. */
-    var otherShort = otherReqRows.filter(function (r) { return r.status !== 'Filled'; })
-      .reduce(function (n, r) {
-        return n + Math.max(0, Number(r.openings || 0) - Number(r.filled || 0));
-      }, 0);
-    var open = (reqSummary.shortBy == null ? 0 : reqSummary.shortBy) + otherShort;
-    var atRisk = all.filter(function (p) { return p.points >= 5; }).length;
-
-    /* "Upcoming" has to mean upcoming, not "most recent". A request is upcoming
-       while it has not finished -- so today's time off still counts, and
-       yesterday's stops cluttering the page. Soonest first, unlike the Time Off
-       tab, which is a log and reads newest first. */
+    return {
+      // "Active" means one thing everywhere on this page: an active badge.
+      active: current.filter(function (p) { return p.status === 'Active'; }).length,
+      notOnSite: notOnSiteToday(),
+      urgentTasks: TasksCore.summarize(openTasks(), new Date()).urgent,
+      payroll: openPayrollIssues(),
+      timeOff: timeOff.filter(function (t) { return TimeOffCore.needsAction(t.status); }).length,
+      // Somebody the reconciliation no longer carries (a former associate) is
+      // not out of sync -- there is nothing left to put right.
+      outOfSync: current.filter(function (p) { return !p.reconciled; }).length
+    };
+  }
+  /* Today and later only. Time off already under way reads as "Today"; a
+     request start or a task due date that has passed is not "coming up". */
+  function overviewTimeline() {
     var todayIso = today();
-    var upcoming = timeOff.filter(function (x) {
+    var items = [];
+    byBadgeInMarket(state.stores.timeOff).filter(function (x) {
       var status = String(x.status || '').toLowerCase();
       return status !== 'denied' && status !== 'cancelled' && status !== 'canceled' &&
         String(x.end || x.start || '') >= todayIso;
-    }).sort(function (a, b) {
-      return String(a.start || '').localeCompare(String(b.start || ''));
-    });
-
-    var t = trend();
-    var stale = staleNote(state.updatedAt, 'The RC / Beeline roster') +
-      staleNote(state.plx.sync && state.plx.sync.syncedAt, 'The PLX workbook');
-    var requested = reqRows.concat(otherReqRows).reduce(function (n, r) {
-      return n + Number(r.requested == null ? r.openings || 0 : r.requested || 0);
-    }, 0);
-    var filled = reqRows.concat(otherReqRows).reduce(function (n, r) {
-      return n + Number(r.hired == null ? r.filled || 0 : r.hired || 0);
-    }, 0);
-    var timeline = [];
-    upcoming.slice(0, 3).forEach(function (row) {
+    }).forEach(function (row) {
       var p = profile(row.badge);
-      timeline.push({ sort: String(row.start || '9999'), when: row.start === todayIso ? 'Today' : row.start || 'Upcoming',
+      var start = String(row.start || todayIso);
+      var sort = start < todayIso ? todayIso : start;
+      items.push({ sort: sort, when: sort === todayIso ? 'Today' : formatDate(sort, false),
         title: (p ? p.name : row.name || 'Associate') + ' · ' + (row.type || 'Time off'),
-        detail: (row.end && row.end !== row.start ? row.start + ' – ' + row.end : row.start || '') +
-          ' · ' + TimeOffCore.statusMeta(row.status).label, nav: 'timeoff', tone: 'blue' });
+        detail: (row.end && row.end !== row.start ? formatDate(row.start, false) + ' – ' + formatDate(row.end, false) + ' · ' : '') +
+          TimeOffCore.statusMeta(row.status).label, nav: 'timeoff', tone: 'blue' });
     });
-    reqRows.concat(otherReqRows).slice(0, 3).forEach(function (row) {
-      timeline.push({ sort: String(row.startDate || row.due || '9999'), when: row.startDate || 'Open',
-        title: (row.id || 'Request') + ' · ' + (row.jobPosition || row.title || 'Staffing request'),
-        detail: Math.max(0, Number(row.requested == null ? row.openings || 0 : row.requested || 0) -
-          Number(row.hired == null ? row.filled || 0 : row.hired || 0)) + ' positions short' +
-          (row.market ? ' · ' + row.market : ' · Unassigned market'), nav: 'requisitions', tone: 'orange' });
+    var board = reqBoard();
+    reqBoardInMarket(board).concat(otherReqs(board, 'workbook').filter(reqIsOpen))
+      .concat(otherReqs(board, 'manual').filter(reqIsOpen)).forEach(function (row) {
+        var start = String(row.startDate || '');
+        if (!start || start < todayIso) return;
+        var short = row.shortBy != null ? row.shortBy : reqSeatsShort(row);
+        items.push({ sort: start, when: start === todayIso ? 'Today' : formatDate(start, false),
+          title: (row.jobPosition || row.title || 'Staffing request') + ' starts',
+          detail: short + ' position' + (short === 1 ? '' : 's') + ' short' + (row.market ? ' · ' + row.market : ''),
+          nav: 'requisitions', tone: 'orange' });
+      });
+    openTasks().forEach(function (task) {
+      var due = String(task.due || '');
+      if (!due || due < todayIso) return;
+      items.push({ sort: due, when: due === todayIso ? 'Today' : formatDate(due, false),
+        title: task.title || 'Task due', detail: task.name || task.location || 'Task', nav: 'tasks', tone: 'navy' });
     });
-    openTasks().filter(function (task) { return task.due; }).slice(0, 2).forEach(function (task) {
-      timeline.push({ sort: String(task.due), when: task.due === todayIso ? 'Today' : task.due,
-        title: task.title || 'Task due', detail: task.name || task.location || 'Operations', nav: 'tasks', tone: 'navy' });
-    });
-    timeline.sort(function (a, b) { return a.sort.localeCompare(b.sort); });
-
-    return stale + '<div class="overview-layout">' +
-      '<div class="overview-top-grid">' +
-      '<section class="suite-panel overview-priorities" aria-labelledby="priorities-title"><div class="suite-panel-head">' +
-      '<h2 id="priorities-title">Today\'s Priorities</h2>' +
-      '<button class="suite-link" data-nav="tasks">View all tasks</button></div><div class="priority-list">' +
-      overviewPriority(exceptions, 'Assignment reconciliation exceptions', exceptions ? 'Profiles out of sync' : 'No reconciliation work waiting', 'reconciliation', exceptions ? 'critical' : 'clear', 'reconciliation', 'Review') +
-      overviewPriority(pending, 'Pending time-off approvals', pending ? 'Awaiting approval' : 'No requests waiting for review', 'timeoff', pending ? 'warning' : 'clear', 'timeoff-needs', 'Review') +
-      overviewPriority(open, 'Unfilled positions', open ? 'Seats are short' : 'Staffing requests are fully covered', 'requisitions', open ? 'warning' : 'clear', 'requisitions-short', 'View') +
-      '</div></section>' +
-      '<section class="suite-panel overview-workforce" aria-labelledby="workforce-title"><div class="suite-panel-head">' +
-      '<h2 id="workforce-title">Workforce Snapshot</h2>' +
-      '<button class="suite-link" data-nav="associates">View roster</button></div>' +
-      '<div class="metric-strip overview-metrics">' +
-      metric('Active associates', active.length, 'Currently assigned') +
-      snapshotStat('On roster', all.length, 'In the selected scope') +
-      metric('Attendance rate', t.latest == null ? '—' : t.latest + '%', t.latest == null ? 'No attendance data yet' : t.latestNote, 'green') +
-      metric('PTO / VTO pending', pending, 'Requests needing review') +
-      snapshotStat('Seats filled', filled + ' of ' + requested, requested ? Math.round((filled / requested) * 100) + '% filled' : 'No open requests') +
-      snapshotStat('Positions short', open, reqRows.length + otherReqRows.length + ' requests') +
-      '</div></section></div>' +
-      '<section class="suite-panel overview-timeline" aria-labelledby="timeline-title"><div class="suite-panel-head">' +
-      '<h2 id="timeline-title">Operations Timeline</h2>' +
-      '<span class="panel-context">Today + upcoming · ' + esc(state.market === 'all' ? 'All markets' : state.market) + '</span></div>' +
-      (timeline.length ? '<ol class="operations-timeline">' + timeline.slice(0, 5).map(timelineItem).join('') + '</ol>' :
-        empty('No dated operations yet', 'Upcoming time off, request starts, and task due dates will appear here.')) +
+    return items.sort(function (a, b) { return a.sort.localeCompare(b.sort); });
+  }
+  function overview() {
+    if (!state.records) return needsRoster();
+    var c = overviewCounts();
+    var t = trend();
+    var short = positionsShort();
+    var timeline = overviewTimeline();
+    var n = function (v) { return v == null ? '—' : Number(v).toLocaleString('en-US'); };
+    var tone = function (v) { return v ? 'attention' : 'clear'; };
+    return '<div class="overview-layout">' +
+      '<section class="overview-cards" aria-label="Needs attention">' +
+      overviewCard('not-on-site', n(c.notOnSite), 'Not on site today',
+        c.notOnSite == null ? 'No on-premise check has been saved today yet.'
+          : c.notOnSite ? 'On shift now, but not on the clock.' : 'Everyone on shift is here.',
+        'coverage', 'coverage-missing', 'See who', c.notOnSite == null ? 'clear' : tone(c.notOnSite)) +
+      overviewCard('urgent-tasks', n(c.urgentTasks), 'Urgent tasks',
+        c.urgentTasks ? 'Overdue — they should have moved on by now.' : 'Nothing overdue.',
+        'tasks', 'tasks-urgent', 'Open tasks', tone(c.urgentTasks)) +
+      overviewCard('payroll', n(c.payroll), 'Payroll issues',
+        c.payroll ? 'Pay problems still open.' : 'No open pay problems.',
+        'payroll', 'payroll-open', 'Open payroll', tone(c.payroll)) +
+      overviewCard('time-off', n(c.timeOff), 'Time off waiting',
+        c.timeOff ? 'Requests waiting on a decision.' : 'No requests waiting.',
+        'timeoff', 'timeoff-needs', 'Review requests', tone(c.timeOff)) +
+      overviewCard('out-of-sync', n(c.outOfSync), 'Out of sync',
+        c.outOfSync ? 'Assignments Beeline and CRM disagree about.' : 'Beeline and CRM agree.',
+        'reconciliation', 'recon', 'Fix them', tone(c.outOfSync)) +
       '</section>' +
-      '<section class="suite-panel overview-actions" aria-labelledby="actions-title"><div class="suite-panel-head">' +
-      '<h2 id="actions-title">Action Summary</h2>' +
-      '<span class="panel-context">Select a count to open its queue</span></div><div class="action-summary-grid">' +
-      actionSummaryItem(exceptions, 'Reconciliation', 'reconciliation', exceptions ? 'critical' : '', 'reconciliation') +
-      actionSummaryItem(pending, 'Time off', 'timeoff', pending ? 'warning' : '', 'timeoff-needs') +
-      actionSummaryItem(open, 'Staffing', 'requisitions', open ? 'warning' : '', 'requisitions-short') +
-      actionSummaryItem(atRisk, 'Attendance risk', 'attendance', atRisk ? 'warning' : '', 'attendance-risk') +
+      '<section class="suite-panel overview-glance" aria-labelledby="glance-title"><div class="suite-panel-head">' +
+      '<h2 id="glance-title">At a glance</h2><span class="panel-context">' +
+      esc(state.market === 'all' ? 'All markets' : state.market) + '</span></div><div class="overview-stats">' +
+      overviewStat('active', 'Active', n(c.active), 'Associates with an active badge') +
+      overviewStat('attendance', 'Here today', t.latest == null ? '—' : t.latest + '%',
+        t.latest == null ? 'No on-premise check yet today' : t.latestNote) +
+      overviewStat('short', 'Positions short', n(short.total),
+        'Seats still to fill on open requests — the same count as Staffing') +
       '</div></section>' +
-      /* Kept hidden as a machine-readable compatibility summary for existing
-         saved reports and regression checks. The same facts are visible above
-         in the quieter priorities, timeline, snapshot and action summary. */
-      '<div class="overview-compat" hidden>' +
-      '<section class="suite-panel"><div class="suite-panel-head"><h2>Upcoming PTO</h2></div>' +
-      (upcoming.length ? upcoming.slice(0, 6).map(activityRow).join('') : empty('No upcoming PTO')) + '</section>' +
-      '<section class="suite-panel"><div class="suite-panel-head"><h2>Beeline requests &amp; coverage</h2></div>' +
-      (reqRows.length ? overviewReqNote(reqSummary, otherReqRows, otherShort) + overviewReqTable(reqRows.slice(0, 5)) :
-        otherReqRows.length ? reqTable(otherReqRows.slice(0, 5), true) : empty('No Beeline requests yet')) + '</section>' +
-      '<section class="suite-panel"><h2>Operational action queue</h2>' +
-      alertRow(exceptions, 'Assignment reconciliation exceptions', 'reconciliation') +
-      alertRow(pending, 'Pending time-off approvals', 'timeoff') +
-      alertRow(open, 'Unfilled Beeline request positions', 'requisitions') +
-      alertRow(atRisk, 'Associates at 5+ attendance points', 'attendance') + '</section></div></div>';
+      '<section class="suite-panel overview-timeline" aria-labelledby="timeline-title"><div class="suite-panel-head">' +
+      '<h2 id="timeline-title">Coming up</h2><span class="panel-context">Today and later</span></div>' +
+      (timeline.length ? '<ol class="operations-timeline">' + timeline.slice(0, 5).map(timelineItem).join('') + '</ol>' :
+        empty('Nothing coming up', 'Time off, request start dates and task due dates from today on appear here.')) +
+      '</section></div>';
   }
-
-  /* The dashboard's request panel. Deliberately not the full table: five rows,
-     the columns somebody scanning a dashboard acts on, and no expansion. */
-  function overviewReqNote(s, others, otherShort) {
-    var bits = ['<b>' + s.reqs + '</b> open request' + (s.reqs === 1 ? '' : 's')];
-    if (s.requested != null) {
-      bits.push('<b>' + (s.hiredAgainstRequested || 0) + '</b> of <b>' + s.requested + '</b> seats filled');
-      if (s.shortBy) bits.push('<b class="warn-text">' + s.shortBy + '</b> short');
+  /* Each Overview button lands on its page already showing exactly what the
+     count counted -- with every other filter on that page cleared, so a filter
+     left over from an earlier visit cannot make the list disagree with the
+     number somebody just clicked. */
+  function applyOverviewPreset(name) {
+    if (name === 'coverage-missing') {
+      state.coverage.statusFilter = 'missing';
+      state.coverage.location = 'all';
+      /* Without an on-premise report loaded in this browser, today's saved
+         checks are what the count came from, so that is what opens. */
+      var day = state.coverage.storedDay, checks = (day && day.checks) || [];
+      if (!state.coverage.presence && checks.length) {
+        state.coverage.reviewDate = ScheduleCore.isoDate(new Date());
+        state.coverage.reviewDay = day;
+        state.coverage.reviewId = checks[checks.length - 1].id;
+      }
+    } else if (name === 'tasks-urgent') {
+      Object.assign(state.tasks, { kind: 'all', status: 'all', urgency: 'urgent', source: 'all', showDone: false });
+    } else if (name === 'payroll-open') {
+      Object.assign(state.payroll, { tab: 'discrepancies', discrepancyStatus: 'open', discrepancyLocation: 'all',
+        missingDate: false, afterCloseOnly: false, review: 'all' });
+    } else if (name === 'timeoff-needs') {
+      Object.assign(state.timeoff, { status: 'all', type: 'all', window: 'all', needsAction: true });
     }
-    if (s.reqsWithOpenings < s.reqs) {
-      // Otherwise "12 of 40 seats filled" reads as if it covered all of them.
-      bits.push('<span class="sub">openings known for ' + s.reqsWithOpenings + ' of ' + s.reqs + '</span>');
-    }
-    /* Requests only the workbook or a person knows about are counted apart rather
-       than folded in: their seats are real, but their figures come from a
-       different place and averaging the two would say neither clearly. */
-    if ((others || []).length) {
-      bits.push('<span class="sub">plus <b>' + others.length + '</b> not in Beeline' +
-        (otherShort ? ', <b class="warn-text">' + otherShort + '</b> short' : '') + '</span>');
-    }
-    return '<div class="overview-req-note">' + bits.join(' · ') + '</div>';
-  }
-  function overviewReqTable(rows) {
-    return '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
-      '<th>Request</th><th>Market</th><th>Submitted</th><th>Filled</th></tr></thead><tbody>' +
-      rows.map(function (r) {
-        return '<tr><td><div class="name">' + esc(r.jobPosition || 'Beeline request') + '</div>' +
-          '<div class="sub">' + esc(r.id) + (r.startDate ? ' · starts ' + esc(r.startDate) : '') + '</div></td>' +
-          '<td>' + esc(r.market || '—') + '</td>' +
-          '<td>' + r.candidateCount + '</td>' +
-          '<td>' + (r.fillPct == null
-            ? '<span class="score none">—</span>'
-            : '<span class="score ' + (r.fillPct < 70 ? 'bad' : r.fillPct < 90 ? 'warn' : '') + '">' +
-              r.hired + ' / ' + r.requested + '</span>') +
-          (r.shortBy ? '<div class="sub warn-text">' + r.shortBy + ' short</div>' : '') +
-          '</td></tr>';
-      }).join('') + '</tbody></table></div>';
   }
 
   /* Today's attendance rate comes from the stored on-premise checks, which carry
@@ -1419,36 +1403,38 @@
       ' · ' + esc(t.hours || 0) + ' hours · ' + esc(TimeOffCore.statusMeta(t.status).label) + '</div></div>' +
       '<div class="row-type ' + (t.type === 'VTO' ? 'vto' : t.type === 'Sick' ? 'sick' : '') + '">' + esc(t.type) + '</div></button>';
   }
-  function alertRow(n, label, nav) {
-    return '<button type="button" class="alert-row" data-nav="' + nav + '"><span class="alert-num">' + n + '</span>' +
-      '<span class="row-title">' + esc(label) + '</span><span aria-hidden="true">›</span></button>';
+  /* ---------- associates ----------
+     Two tabs: the roster itself, and Connections -- the daily job of matching
+     workbook rows to profiles, which used to be hidden in Settings. */
+  function associatesTabs() {
+    var tabs = [['roster', 'Roster']].concat(mayEdit() ? [['connections', 'Connections']] : []);
+    if (!tabs.some(function (x) { return x[0] === state.associatesTab; })) state.associatesTab = 'roster';
+    return pageTabs('Associates sections', tabs, state.associatesTab, 'data-associates-tab');
   }
-
-  /* ---------- associates ---------- */
   function associates() {
     if (!state.records) return needsRoster();
+    var tabs = associatesTabs();
+    if (state.associatesTab === 'connections') return tabs + connectionsPanel();
     var all = sortRows(roster(), 'associates', function (p, k) {
       if (k === 'location') return p.locationLabel;
       if (k === 'points') return Number(p.points) || 0;
-      if (k === 'score') return p.score == null ? '' : Number(p.score);
       return p[k] == null ? '' : p[k];
     });
     var rows = all.slice(0, MAX_ROWS);
     var tagged = all.filter(function (p) { return !!p.shift; }).length;
-    return '<div class="module-toolbar"><p>Download the LEGO roster with a separate worksheet for each shift.</p>' +
-      '<a class="suite-btn" href="' + routeHref('data') + '" data-nav="data">Export LEGO roster</a></div>' +
+    return tabs + rosterExportPanel() +
       policyNotice() +
       '<section class="suite-panel">' + filters() +
       '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
       sortHead('associates', 'name', 'Associate') +
       '<th>EID</th>' +
-      sortHead('associates', 'location', 'Site / account') +
+      sortHead('associates', 'location', 'Building / account') +
       sortHead('associates', 'market', 'Market') +
       sortHead('associates', 'shift', 'Shift') +
       sortHead('associates', 'status', 'Status') +
-      '<th>Reconciliation</th>' +
+      '<th>Beeline vs CRM</th>' +
       sortHead('associates', 'points', 'Attendance pts') +
-      '<th>Standing</th>' + sortHead('associates', 'score', 'Score') +
+      '<th>Standing</th>' +
       '<th></th></tr></thead><tbody>' +
       (rows.length ? rows.map(function (p) {
         return '<tr><td><div class="name">' + esc(p.name || 'Unknown') + '</div>' +
@@ -1462,15 +1448,27 @@
           '<td>' + shiftChip(p) + '</td>' +
           '<td>' + statusChip(p) + '</td><td>' + reconChip(p) + '</td>' +
           '<td>' + p.points + '</td><td>' + standingCell(p) + '</td>' +
-          '<td>' + scoreCell(p) + '</td>' +
           '<td><button class="suite-btn" data-profile="' + esc(p.badge) + '">Open</button></td></tr>';
-      }).join('') : '<tr><td colspan="11">' + empty('No associates match', 'Adjust the search, market, or status filter.') + '</td></tr>') +
+      }).join('') : '<tr><td colspan="10">' + empty('No associates match', 'Adjust the search, market, or status filter.') + '</td></tr>') +
       '</tbody></table></div>' + rowCap(rows.length, all.length) + '</section>' +
       sourceDisclosure('Roster source & shift tags', tagged + ' of ' + all.length + ' associates have a shift tag',
         shiftImportPanel(all.length, tagged), !tagged);
   }
+  /* A row of tabs at the top of a page. Shared by Associates, On-Premise and
+     Staffing so every page with sections switches between them the same way. */
+  function pageTabs(label, tabs, current, attr) {
+    return '<div class="filter-row payroll-tabs page-tabs" role="tablist" aria-label="' + esc(label) + '">' +
+      tabs.map(function (x) {
+        var on = current === x[0];
+        return '<button type="button" class="suite-btn ' + (on ? 'primary' : '') + '" role="tab" aria-selected="' +
+          (on ? 'true' : 'false') + '" tabindex="' + (on ? '0' : '-1') + '" ' + attr + '="' + esc(x[0]) + '">' +
+          esc(x[1]) + '</button>';
+      }).join('') + '</div>';
+  }
 
-  /* ---------- data exports ---------- */
+  /* ---------- the LEGO roster export ----------
+     The one export the old Data page held. It sits on Associates now, where the
+     people it lists already are. */
   function exportProfiles() {
     // Server reads already enforce access. Recheck the current account so an
     // open page cannot export a wider cached roster after its scope changes.
@@ -1498,7 +1496,7 @@
     }
     return '';
   }
-  function dataView() {
+  function rosterExportPanel() {
     var problem = rosterExportProblem();
     var people = exportProfiles();
     var model = typeof RosterExportCore === 'undefined' ? { rows: [], groups: [], unassigned: 0 }
@@ -1506,46 +1504,23 @@
     var unknown = people.filter(function (p) {
       return !String(p.account || '').trim() && (state.dataExport.status === 'all' || p.status === state.dataExport.status);
     }).length;
-    var market = state.market === 'all' ? 'All authorized markets' : state.market;
-    return '<section class="suite-panel data-roster-panel" aria-labelledby="data-roster-title">' +
-      '<div class="suite-panel-head"><div><h2 id="data-roster-title">LEGO associates by shift</h2></div>' +
-      '<span class="data-format">Excel .xlsx</span></div>' +
-      '<div class="suite-panel-body"><p class="data-description">A summary and one worksheet per shift, with associates listed alphabetically. Includes LEGO accounts such as LEGO SAH and LEGO EDU.</p>' +
-      '<div class="data-export-controls"><label class="suite-field"><span>Assignments</span>' +
+    return '<section class="suite-panel data-roster-panel roster-export" aria-labelledby="data-roster-title">' +
+      '<div class="roster-export-row"><div><h2 id="data-roster-title">LEGO roster by shift</h2>' +
+      '<p class="data-description">An Excel file with a summary and one worksheet per shift, for ' +
+      esc(state.market === 'all' ? 'all your markets' : state.market) + '.</p></div>' +
+      '<label class="suite-field"><span>Who to include</span>' +
       '<select class="suite-select" id="data-roster-status">' +
       [['Active', 'Active associates'], ['all', 'Active and ended associates'], ['Ended', 'Ended associates']].map(function (option) {
         return '<option value="' + option[0] + '"' + (state.dataExport.status === option[0] ? ' selected' : '') + '>' + option[1] + '</option>';
-      }).join('') + '</select></label><div class="data-export-scope"><span>Market scope</span><b>' + esc(market) + '</b></div>' +
+      }).join('') + '</select></label>' +
       '<button type="button" class="suite-btn primary" data-roster-export' + (problem || !model.rows.length ? ' disabled' : '') +
-      '>Export Excel</button></div>' +
-      '<div class="data-export-totals"><span><b>' + model.rows.length + '</b> associates</span><span><b>' +
-      (model.groups.length - (model.unassigned ? 1 : 0)) + '</b> assigned shifts</span><span><b>' + model.unassigned +
-      '</b> without a shift</span></div>' +
+      '>Download Excel (' + model.rows.length + ')</button></div>' +
       (problem ? '<p class="data-export-notice" role="status">' + esc(problem) + '</p>' : '') +
-      (model.unassigned ? '<p class="data-export-notice">Associates without a shift are included in the Unassigned worksheet.</p>' : '') +
+      (!problem && !model.rows.length ? '<p class="data-export-notice">No LEGO associates match this market and assignment status.</p>' : '') +
       (unknown ? '<p class="data-export-notice">' + unknown + ' associate' + (unknown === 1 ? '' : 's') +
-        ' in this scope ' + (unknown === 1 ? 'has' : 'have') + ' no account recorded and cannot be identified as LEGO. ' +
-        '<a href="' + routeHref('associates') + '" data-nav="associates">Review associates</a>.</p>' : '') +
+        ' in this market ' + (unknown === 1 ? 'has' : 'have') + ' no account recorded, so cannot be identified as LEGO.</p>' : '') +
       '<p class="data-export-feedback' + (state.dataExport.failed ? ' warn-text' : '') + '" data-roster-feedback role="status">' +
-      esc(state.dataExport.feedback) + '</p></div>' +
-      (model.rows.length ? '<div class="suite-table-wrap"><table class="suite-table data-shift-table"><thead><tr>' +
-        '<th>Shift</th><th>Associates</th><th>Accounts</th><th>Sites</th></tr></thead><tbody>' +
-        model.groups.map(function (group) {
-          function values(key) {
-            return Array.from(new Set(group.rows.map(function (p) { return p[key]; }).filter(Boolean))).sort(cmp).join(', ');
-          }
-          return '<tr><td><b>' + esc(group.shift) + '</b></td><td>' + group.rows.length + '</td><td>' +
-            esc(values('account')) + '</td><td>' + esc(values('location') || 'Not recorded') + '</td></tr>';
-        }).join('') + '</tbody></table></div>' : !problem ? '<div class="workflow-empty">No LEGO associates match this market and assignment status.</div>' : '') +
-      '<div class="data-export-footnote">Includes name, EID, badge, account, site, market, shift, shift hours, and assignment status. Uses the roster currently loaded in the tool.' +
-      (state.updatedAt ? ' Roster updated ' + esc(formatDate(state.updatedAt)) + '.' : '') + '</div></section>' +
-      '<section class="suite-panel data-other-exports"><div class="suite-panel-head"><h2>More exports</h2></div>' +
-      '<div class="data-export-links">' +
-      [['attendance', 'Attendance', 'Filter and export occurrences and points.'],
-        ['payroll', 'Payroll', 'Export filtered discrepancies and hour changes.'],
-        ['coverage', 'On-Premise headcount', 'Build a shift and branch list to paste into the headcount sheet.']].map(function (item) {
-        return '<a href="' + routeHref(item[0]) + '" data-nav="' + item[0] + '"><b>' + item[1] + '</b><span>' + item[2] + '</span></a>';
-      }).join('') + '</div></section>';
+      esc(state.dataExport.feedback) + '</p></section>';
   }
   function exportLegoRoster() {
     if (!state.auth.signedIn || !may('view')) return;
@@ -1602,7 +1577,7 @@
       '<button class="suite-btn" data-return-roster>← Roster</button></div>' +
 
       policyNotice() + '<div class="metric-strip">' +
-      metric('Attendance points', p.points, policyVerified() ? p.standing : 'Raw balance · standing withheld', p.points >= 5 ? 'orange' : 'green') +
+      metric('Attendance points', p.points, policyVerified() ? p.standing : 'Points (policy not confirmed)', p.points >= 5 ? 'orange' : 'green') +
       metric('Performance score', p.score == null ? '—' : p.score, m ? 'Period ' + (m.period || 'current') : 'No performance record') +
       metric('Time-off requests', p.timeOff.length,
         p.timeOff.filter(function (t) { return TimeOffCore.needsAction(t.status); }).length + ' awaiting action') +
@@ -3702,7 +3677,7 @@
     return hero('Tasks', 'Everything outstanding, from wherever it was raised. A task stays until somebody marks it complete.') +
       rcLinksOffNote() +
       '<div class="metric-strip">' +
-      metric('Urgent', sum.urgent, 'Past the time they should have moved', sum.urgent ? 'orange' : 'green') +
+      metric('Urgent', sum.urgent, 'Overdue — should have moved on by now', sum.urgent ? 'orange' : 'green') +
       metric('Due soon', sum.due, 'In the last quarter of their window') +
       metric('Open', sum.open, 'Not yet complete') +
       metric('Completed', sum.complete, 'Still on file') +
@@ -3751,7 +3726,7 @@
           '<div class="sub">on ' + esc(TasksCore.kindMeta(t.kind).panel === 'timeoff' ? 'Time Off' : 'Payroll') + '</div>'
         : pipelineSelect(t, TasksCore.pipeline, 'tasks')) + '</td>' +
       '<td>' + (t.derived
-        ? '<button class="suite-btn" data-open-source="' + esc(kind.panel) + '|' + esc(t.sourceId || '') + '">Open source ›</button>'
+        ? '<button class="suite-btn" data-open-source="' + esc(kind.panel) + '|' + esc(t.sourceId || '') + '">Open</button>'
         : mayEdit()
           ? (mayDirectTasks()
               ? '<button class="suite-btn" data-task-edit="' + esc(t.id) + '">Edit</button> ' : '') +
@@ -4123,8 +4098,7 @@
   var SETTINGS_TABS = [
     ['account', 'Account', ''],
     ['users', 'Users', 'roles'],
-    ['connections', 'Connections', 'edit'],
-    ['locations', 'Locations', 'admin'],
+    ['locations', 'Buildings', 'admin'],
     ['shifts', 'Shifts', 'admin'],
     ['links', 'App settings', 'admin']
   ];
@@ -4137,12 +4111,12 @@
     if (!tabs.some(function (x) { return x[0] === state.admin.tab; })) state.admin.tab = 'account';
     if (!state.admin.loaded && state.admin.tab !== 'account') loadAdminData();
     var role = AuthCore.roleMeta(account() && account().role);
-    return hero('Settings', 'Accounts, roles, locations and shifts.', '', '') +
+    return hero('Settings', 'Accounts, roles, buildings and shifts.', '', '') +
       (admin ? '' : '<div class="warn-banner">You are signed in as <b>' + esc(a.email) + '</b> with the ' +
         esc(role.label) + ' role. ' +
         (may('roles')
-          ? 'You can give colleagues and managers a role. Locations, shifts and the settings themselves need an administrator.'
-          : 'Changing accounts, locations or shifts needs a manager or an administrator.') +
+          ? 'You can give colleagues and managers a role. Buildings, shifts and the settings themselves need an administrator.'
+          : 'Changing accounts, buildings or shifts needs a manager or an administrator.') +
         '</div>') +
       '<div class="filter-row payroll-tabs" role="tablist" aria-label="Settings sections">' + tabs.map(function (x) {
         return '<button class="suite-btn ' + (state.admin.tab === x[0] ? 'primary' : '') +
@@ -4155,7 +4129,6 @@
         : !state.admin.loaded ? loadingPanel('settings')
         : state.admin.tab === 'users' ? usersPanel()
         : state.admin.tab === 'locations' ? listPanel('locations', admin)
-        : state.admin.tab === 'connections' ? connectionsPanel()
         : state.admin.tab === 'links' ? appConfigPanel(admin)
         /* The workbook first, because it is where almost every shift actually
            comes from; the hand-maintained list below it is for the handful it
@@ -4239,8 +4212,8 @@
     return '<section class="suite-panel">' +
       '<div class="suite-panel-head"><h2>On the roster, not attached to the workbook</h2></div>' +
       '<p class="perf-note">These have an RC assignment but no row the workbook can be matched to, so they ' +
-      'carry no site and no shift and sit in no headcount block. Connecting cannot fix it — there is ' +
-      'nothing to connect them to. They need <b>adding to the site\u2019s HC tab</b> in the workbook.' +
+      'carry no building and no shift and sit in no headcount block. Connecting cannot fix it — there is ' +
+      'nothing to connect them to. They need <b>adding to the building\u2019s headcount tab</b> in the workbook.' +
       (gaps.pending.length ? ' A further <b>' + gaps.pending.length + '</b> are named on the workbook under ' +
         'a different spelling and are waiting in the list above.' : '') + '</p>' +
       (rows.length ? '<div class="suite-table-wrap"><table class="suite-table connect-gaps"><thead><tr>' +
@@ -4341,7 +4314,7 @@
 
   function connectionTable(rows) {
     return '<div class="suite-table-wrap"><table class="suite-table connect-pending"><thead><tr>' +
-      '<th>On the workbook</th><th>Timeclock id</th><th>Site / shift</th>' +
+      '<th>On the workbook</th><th>Timeclock id</th><th>Building / shift</th>' +
       '<th>Closest roster match</th><th></th></tr></thead><tbody>' +
       rows.slice(0, MAX_ROWS).map(function (u) {
         var top = u.suggestions[0];
@@ -4595,13 +4568,13 @@
      so they share a panel rather than two near-identical copies. */
   var LISTS = {
     locations: {
-      title: 'Locations', add: 'Add location',
-      cols: [['code', 'Site number'], ['name', 'Name'], ['market', 'Market']],
+      title: 'Buildings', add: 'Add building',
+      cols: [['code', 'Building number'], ['name', 'Name'], ['market', 'Market']],
       blank: function () { return { code: '', name: '', market: '', active: true }; }
     },
     shiftTypes: {
       title: 'Shifts', add: 'Add shift',
-      cols: [['key', 'Shift'], ['label', 'Label'], ['location', 'Site'], ['hours', 'Hours']],
+      cols: [['key', 'Shift'], ['label', 'Label'], ['location', 'Building'], ['hours', 'Hours']],
       blank: function () { return { key: '', label: '', location: '', hours: '', active: true }; }
     }
   };
@@ -4622,24 +4595,20 @@
       '<button class="suite-btn primary">' + (existing ? 'Save changes' : spec.add) + '</button></div></form></div></div>');
     activateDialog('input');
   }
-  /* The RC base URL and assignment object live in Settings rather than in code:
-     they differ per Salesforce org, and a wrong URL should be a field to fix,
-     not a deploy. */
+  /* What an administrator can change without a deploy. The RC (Salesforce)
+     base URL and object name are gone with the RC links they fed, and the four
+     attendance-policy fields are one switch and two numbers now -- see
+     policyConfig(). */
   var APP_SETTINGS = [
-    { key: 'rcBaseUrl', label: 'RC (Salesforce) base URL',
-      hint: 'e.g. https://employbridge.lightning.force.com — a my.salesforce.com host works too. Blank shows no links.' },
-    { key: 'rcAssignmentObject', label: 'RC assignment object API name',
-      hint: 'The object an assignment record lives on. TargetRecruit uses TR1__Closing_Report__c; its ids start "a58".' },
     { key: 'ilPtoTrackerUrl', label: 'Shared IL PTO tracker (SharePoint)',
       hint: 'The workbook Chicago and St. Louis share. Blank uses the built-in link.' },
-    { key: 'attendancePolicyName', label: 'Attendance policy name',
-      hint: 'The approved document name shown beside attendance decisions.' },
-    { key: 'attendancePolicyVersion', label: 'Attendance policy version',
-      hint: 'Required before disciplinary standing is shown, e.g. 2026.1.' },
-    { key: 'attendancePolicyEffective', label: 'Attendance policy effective date',
-      hint: 'YYYY-MM-DD from the approved policy.' },
-    { key: 'attendancePolicyVerifiedAt', label: 'Attendance policy verified date',
-      hint: 'YYYY-MM-DD; clear this whenever the policy needs re-verification.' },
+    { key: 'attendancePolicyConfirmed', label: 'Attendance policy confirmed', type: 'switch',
+      hint: 'Switch on once the point levels below match the approved attendance policy. Until then, points are shown but warning levels are not.' },
+    { key: 'attendanceBands', label: 'Point levels', placeholder: DEFAULT_ATTENDANCE_BANDS,
+      hint: 'The most points for Good standing, Verbal warning, Written warning and Final warning, separated by commas. ' +
+        'More than the last is Termination review. Blank uses ' + DEFAULT_ATTENDANCE_BANDS + '.' },
+    { key: 'attendanceRollingDays', label: 'Points expire after (days)', placeholder: 'Never',
+      hint: 'How many days a point counts for. Blank means points never expire.' },
     /* Who may create an account. Only ever ADDS to the built-in list -- see
        setAllowedDomains() in auth-core.js. Clearing this field falls back to the
        built-ins rather than to nothing, so a typo here cannot lock every
@@ -4648,29 +4617,44 @@
       hint: 'Comma-separated, e.g. contractor.com. ' +
         AuthCore.ALLOWED_DOMAINS.join(' and ') + ' are always allowed and cannot be removed here.' }
   ];
+  /* "3,5,7,9" -> [3,5,7,9]; anything that is not four rising numbers is null. */
+  function parseAttendanceBands(raw) {
+    var text = String(raw == null ? '' : raw).trim();
+    if (!text) return [3, 5, 7, 9];
+    var parts = text.split(',').map(function (x) { return x.trim(); });
+    if (parts.length !== 4 || parts.some(function (x) { return !/^\d+(\.\d+)?$/.test(x); })) return null;
+    var nums = parts.map(Number);
+    for (var i = 1; i < nums.length; i++) if (nums[i] <= nums[i - 1]) return null;
+    return nums;
+  }
   function appConfigPanel(admin) {
     var rows = state.admin.appConfig || [];
     var valueOf = function (k) {
       var r = rows.filter(function (x) { return x.key === k; })[0];
       return r ? r.value || '' : '';
     };
+    var confirmed = policyVerified();
+    var confirmedOn = policyConfig().confirmedAt || policyConfig().verifiedAt;
     return '<section class="suite-panel"><div class="suite-panel-head"><h2>App settings</h2></div>' +
-      '<p class="perf-note">The daily RC assignment export carries an 18-character record id for the ' +
-      'associate and the assignment. With a base URL set, those become links straight into RC.</p>' +
       (admin ? '<form class="settings-form" data-app-config-form>' : '<div class="settings-form">') +
       APP_SETTINGS.map(function (f) {
+        if (f.type === 'switch') {
+          return '<label class="suite-field suite-switch"><span>' + esc(f.label) + '</span>' +
+            (admin
+              ? '<span class="switch-row"><input type="checkbox" name="' + f.key + '" data-app-config="' + f.key + '"' +
+                (confirmed ? ' checked' : '') + '> ' + (confirmed ? 'On' + (confirmedOn ? ' since ' + esc(formatDate(confirmedOn)) : '') : 'Off') + '</span>'
+              : '<span class="sub">' + (confirmed ? 'On' : 'Off') + '</span>') +
+            '<span class="sub">' + esc(f.hint) + '</span></label>';
+        }
         return '<label class="suite-field"><span>' + esc(f.label) + '</span>' +
           (admin
             ? '<input class="suite-input" name="' + f.key + '" data-app-config="' + f.key + '" value="' + esc(valueOf(f.key)) +
-              '" placeholder="' + esc(f.hint) + '">'
-            : '<span class="sub">' + esc(valueOf(f.key) || 'not set') + '</span>') +
+              '" placeholder="' + esc(f.placeholder || '') + '">'
+            : '<span class="sub">' + esc(valueOf(f.key) || f.placeholder || 'not set') + '</span>') +
           '<span class="sub">' + esc(f.hint) + '</span></label>';
-      }).join('') + (admin ? '<div class="settings-actions"><button type="button" class="suite-btn" data-test-config>Validate settings</button>' +
+      }).join('') + (admin ? '<div class="settings-actions">' +
         '<button class="suite-btn primary">Save settings</button><span id="app-config-status" role="status" aria-live="polite"></span>' +
         '</div></form>' : '</div>') +
-      (valueOf('rcBaseUrl')
-        ? '<p class="perf-note">Links are live, and show only where RC actually has a record id.</p>'
-        : '<p class="perf-note">No base URL set, so no links appear anywhere — the ids are stored either way.</p>') +
       '</section>';
   }
 
@@ -4744,7 +4728,7 @@
         '<div class="sub">Set here' +
         (g.overrideBy ? ' by ' + esc(g.overrideBy) : '') +
         (g.overrideAt ? ' · ' + esc(shortWhen(g.overrideAt)) : '') +
-        (g.hours.length ? ' · Key says ' + esc(g.hours.join(' / ')) : ' · not in the Key') +
+        (g.hours.length ? ' · the workbook says ' + esc(g.hours.join(' / ')) : ' · not in the workbook') +
         '</div>' + edit;
     }
     if (g.hours.length === 1) return esc(g.hours[0]) + ' ' + edit;
@@ -4752,7 +4736,7 @@
       return '<span class="warn-text">' + esc(g.hours.join(' / ')) + '</span>' +
         '<div class="sub warn-text">more than one set of hours</div>' + edit;
     }
-    return '<span class="warn-text">Not stated in the Key</span>' +
+    return '<span class="warn-text">No hours in the workbook</span>' +
       '<div class="sub warn-text">nobody on this shift can be scheduled</div>' + edit;
   }
 
@@ -4771,17 +4755,17 @@
       '<button type="button" class="suite-btn" data-close aria-label="Close dialog">&times;</button></div>' +
       '<form class="suite-form" data-shift-hours-form="' + esc(groupKey) + '">' +
       '<p class="perf-note full">' +
-      (g.account ? '<b>' + esc(g.account) + '</b> at site ' + esc(g.building) + '. ' : '') +
-      (g.hours.length ? 'The Geodis Key says <b>' + esc(g.hours.join(' / ')) + '</b>. '
-        : 'The Geodis Key gives no hours for this shift, so nobody on it can be scheduled. ') +
+      (g.account ? '<b>' + esc(g.account) + '</b> at building ' + esc(g.building) + '. ' : '') +
+      (g.hours.length ? 'The workbook\u2019s shift list says <b>' + esc(g.hours.join(' / ')) + '</b>. '
+        : 'The workbook\u2019s shift list gives no hours for this shift, so nobody on it can be scheduled. ') +
       'The real fix is in the workbook — this stands in until it is made there, and survives ' +
       'the next import.</p>' +
       '<label class="suite-field"><span>Hours</span>' +
       '<input class="suite-input" name="hours" value="' + esc(current) +
       '" placeholder="6am-2:30pm Mon-Fri" autofocus></label>' +
-      '<p class="perf-note full">Written the way the Key writes them: a start, an end, and the ' +
+      '<p class="perf-note full">Written the way the workbook writes them: a start, an end, and the ' +
       'days — <b>6am-2:30pm Mon-Fri</b>, <b>3:30pm-12am Mon-Thurs</b>. Leave it empty to go back ' +
-      'to what the Key says.</p>' +
+      'to what the workbook says.</p>' +
       '<div class="suite-modal-actions"><button type="button" class="suite-btn" data-close>Cancel</button>' +
       '<button class="suite-btn primary">Save hours</button></div></form></div></div>');
     activateDialog('[name="hours"]');
@@ -4803,7 +4787,7 @@
        the shift as unschedulable as before while looking answered. */
     var win = next ? ShiftKey.parseKeySchedule(next) : null;
     if (next && (!win || win.start == null)) {
-      alert('Those hours could not be read.\n\nWrite them the way the Key does — a start, an ' +
+      alert('Those hours could not be read.\n\nWrite them the way the workbook does — a start, an ' +
         'end and the days, like "6am-2:30pm Mon-Fri". Anything the scheduler cannot read would ' +
         'leave this shift exactly as it is now.');
       return Promise.resolve(false);
@@ -4852,11 +4836,11 @@
         (total ? '' : ' primary') + '">Import PLX workbook' +
         '<input type="file" accept=".xlsx,.xls" data-shift-book aria-label="Import PLX workbook"></label></div>' : '') +
       '</div>' +
-      '<p class="perf-note">Straight off the workbook: the <b>Geodis Key</b> tab says which shifts each ' +
-      'building runs and for which client account, and the <b>site HC</b> tabs say who is on each one. ' +
+      '<p class="perf-note">Straight off the workbook: its shift list (the <b>Geodis Key</b> tab) says which shifts each ' +
+      'building runs and for which client account, and each building\u2019s headcount tab says who is on each one. ' +
       'This is a read of the workbook — correct it there, then import again.</p>' +
       (rows.length ? '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
-        '<th>Site</th><th>Account</th><th>Shift</th><th>Hours</th><th>Job titles</th><th>On it</th>' +
+        '<th>Building</th><th>Account</th><th>Shift</th><th>Hours</th><th>Job titles</th><th>On it</th>' +
         '</tr></thead><tbody>' +
         rows.slice(0, MAX_ROWS).map(function (g) {
           var name = siteName(g.building);
@@ -4879,8 +4863,8 @@
         }).join('') + '</tbody></table></div>' + rowCap(Math.min(rows.length, MAX_ROWS), rows.length)
         : empty(total ? 'No workbook shifts in this market'
             : 'The workbook has not been imported yet',
-          total ? 'Choose another market, or check the site is on the Locations list.'
-            : 'Import the PLX workbook to read the Geodis Key and the site HC tabs.')) +
+          total ? 'Choose another market, or check the building is on the Buildings list.'
+            : 'Import the PLX workbook to read its shift list and headcount tabs.')) +
       '</section>';
   }
 
@@ -4890,8 +4874,8 @@
     return '<section class="suite-panel"><div class="suite-panel-head"><h2>' + esc(spec.title) + '</h2>' +
       (admin ? '<div class="suite-actions"><button class="suite-btn primary" data-list-add="' + which +
         '">+ ' + esc(spec.add) + '</button></div>' : '') + '</div>' +
-      '<p class="perf-note">These supplement what the PLX workbook already provides — the Geodis Key ' +
-      'supplies the shifts each building runs, and the HC tabs supply each associate’s. Add here only ' +
+      '<p class="perf-note">These supplement what the PLX workbook already provides — its shift list ' +
+      'supplies the shifts each building runs, and the headcount tabs supply each associate’s. Add here only ' +
       'what the workbook does not cover.</p>' +
       (rows.length ? '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
         spec.cols.map(function (c) { return '<th>' + esc(c[1]) + '</th>'; }).join('') +
@@ -5039,13 +5023,13 @@
     });
     var records = [];
     byCode.forEach(function (v) { if (!v.id) v.id = 'LOC-' + v.code; records.push(v); });
-    state.reqImport = { headline: 'Saving ' + lessons.length + ' site → market pairs…', warnings: [] };
+    state.reqImport = { headline: 'Saving ' + lessons.length + ' building → market pairs…', warnings: [] };
     render();
     SuiteData.replaceCollection('locations', records).then(function () {
       state.stores.locations = records;
       state.admin.locations = records;
       state.reqImport = {
-        headline: lessons.length + ' site number(s) added to Locations. Requests can now find their market ' +
+        headline: lessons.length + ' building number(s) added to Settings → Buildings. Requests can now find their market ' +
           'from the work location, with no profit-centre column.',
         warnings: []
       };
@@ -5055,17 +5039,46 @@
       render();
     });
   }
+  /* A request with no market belongs to no branch yet, so it is shown only
+     under "All markets". It used to show in EVERY market, which is how a pile
+     of closed workbook rows with no market made Chicago read 2,334 positions
+     short when the real figure was a few hundred. */
+  function reqInChosenMarket(r) {
+    return state.market === 'all' || (!!r.market && r.market === state.market);
+  }
   function reqBoardInMarket(board) {
     if (state.market === 'all') return board.reqs;
-    return board.reqs.filter(function (r) { return !r.market || r.market === state.market; });
+    return board.reqs.filter(reqInChosenMarket);
   }
   // Requisitions that reached the suite from only one side. The workbook is
   // client-owned and hand-edited, so a row it has and Beeline does not is usually
   // a req added there early -- or one left open after Beeline filled it.
   function otherReqs(board, kind) {
-    var rows = kind === 'workbook' ? board.workbookOnly : board.manual;
+    var rows = (kind === 'workbook' ? board.workbookOnly : board.manual) || [];
     if (state.market === 'all') return rows;
-    return (rows || []).filter(function (r) { return !r.market || r.market === state.market; });
+    return rows.filter(reqInChosenMarket);
+  }
+  /* Only an open request has seats to fill. The workbook marks a request that
+     has left its sheet Closed and one it has filled Filled; anything else it or
+     a person wrote (blank, Open) is still open. */
+  function reqIsOpen(r) {
+    var st = String((r && r.status) || '').trim().toLowerCase();
+    return !st || st === 'open';
+  }
+  function reqSeatsShort(r) {
+    return Math.max(0, Number(r.openings || 0) - Number(r.filled || 0));
+  }
+  /* "Positions short" -- one definition, used by the Overview and the Staffing
+     page alike: seats still to fill on the open Beeline requests, plus seats on
+     open requests only the PLX workbook (or a person) knows about. */
+  function positionsShort(board) {
+    board = board || reqBoard();
+    var beelineRows = reqBoardInMarket(board);
+    var others = otherReqs(board, 'workbook').concat(otherReqs(board, 'manual')).filter(reqIsOpen);
+    var beeline = summarizeVisible(beelineRows).shortBy || 0;
+    var other = others.reduce(function (n, r) { return n + reqSeatsShort(r); }, 0);
+    return { total: beeline + other, beeline: beeline, other: other,
+      beelineRequests: beelineRows.length, otherRequests: others.length };
   }
 
   /* The two Beeline exports arrive by email and a Power Automate flow posts each
@@ -5082,25 +5095,30 @@
     ['candidates', 'Candidate Status per Req', 'who is on each request'],
     ['combined', 'Combined export', 'both halves in one file']
   ];
+  // When the older of the emailed halves last arrived -- the one that matters.
+  function reqSyncOldest() {
+    var s = state.reqSync;
+    if (!s || !s.syncedAt) return '';
+    var srcs = s.sources || {};
+    return REQ_HALVES.filter(function (h) { return srcs[h[0]]; }).reduce(function (acc, h) {
+      var at = srcs[h[0]].receivedAt || '';
+      return !acc || String(at) < acc ? String(at) : acc;
+    }, '');
+  }
   function reqSyncBar() {
-    // Which emailed export arrived when, and whether a flow has gone quiet.
+    // Which emailed export arrived when, and whether one has gone quiet.
     if (!showsProvenance()) return '';
     var s = state.reqSync;
     if (!s || !s.syncedAt) {
       return '<section class="suite-panel plx-bar"><div class="plx-info">' +
         '<strong>Emailed Beeline exports</strong>' +
-        '<span>No export has arrived by email yet. Once the Power Automate flow is running, both ' +
-        'reports import themselves each morning and this says when they last landed. Until then, ' +
-        'add them by hand below.</span></div></section>';
+        '<span>No export has arrived by email yet. Once they do, both reports import themselves each ' +
+        'morning and this says when they last landed. Until then, add them by hand below.</span></div></section>';
     }
     var srcs = s.sources || {};
     var present = REQ_HALVES.filter(function (h) { return srcs[h[0]]; });
-    var oldest = present.reduce(function (acc, h) {
-      var at = srcs[h[0]].receivedAt || '';
-      return !acc || String(at) < acc ? String(at) : acc;
-    }, '');
 
-    return staleNote(oldest, 'A Beeline export', { after: DAILY_STALE_AFTER_HOURS, cadence: 'every morning' }) +
+    return staleNote(reqSyncOldest(), 'Beeline data', { after: DAILY_STALE_AFTER_HOURS, cadence: 'every morning' }) +
       '<section class="suite-panel plx-bar"><div class="plx-info">' +
       '<strong>Emailed Beeline exports</strong>' +
       '<span>' + esc(s.reqs || 0) + ' requests and ' + esc(s.candidates || 0) +
@@ -5152,15 +5170,15 @@
         var lessons = reqSiteLessons();
         if (!lessons.length) return '';
         return '<div class="import-report"><strong>' + lessons.length +
-          ' work-location number(s) in this import state which market they belong to.</strong>' +
+          ' building number(s) in this import state which market they belong to.</strong>' +
           '<p>The profit-centre column is the only thing that knows this, and it is not in the daily ' +
-          'candidate export. Saving these to Locations lets every future import find a market from the ' +
-          'work-location number alone.</p><p class="req-lessons">' +
+          'candidate export. Saving these to Buildings lets every future import find a market from the ' +
+          'building number alone.</p><p class="req-lessons">' +
           lessons.slice(0, 40).map(function (l) {
             return '<span><b>' + esc(l.code) + '</b> ' + esc(l.market) + '</span>';
           }).join('') + (lessons.length > 40 ? '<span>…and ' + (lessons.length - 40) + ' more</span>' : '') +
           '</p><button class="suite-btn primary" data-req-sites="1">Add ' + lessons.length +
-          ' site(s) to Locations</button></div>';
+          ' building(s) to Settings</button></div>';
       })() +
       reqGapReport(missing) +
       (state.reqImport ? shiftImportReport(state.reqImport) : '') + '</section>';
@@ -5173,7 +5191,7 @@
      those as "missing" while the tab is plainly showing markets and openings would
      just teach people to ignore the panel. */
   var COVERED_BY = {
-    profitCtr: 'Market comes from the work-location number instead, via Settings → Locations.',
+    profitCtr: 'Market comes from the building number instead, via Settings → Buildings.',
     requested: 'Openings come from the PLX workbook instead, where it lists the request.'
   };
   function reqGapReport(missing) {
@@ -5203,7 +5221,7 @@
         : '');
   }
 
-  function reqMetrics(s) {
+  function reqMetrics(s, short) {
     return '<div class="metric-strip">' +
       metric('Open requests', s.reqs, s.noCandidates + ' with nobody submitted') +
       metric('Positions', s.requested == null ? '—' : s.requested,
@@ -5217,8 +5235,11 @@
             ? s.hiredAgainstRequested + ' of those against a known opening — ' + s.fillPct + '% of ' + s.requested + ' seats'
             : s.fillPct + '% of requested',
         s.fillPct == null ? '' : s.fillPct >= 90 ? 'green' : 'orange') +
-      metric('Short by', s.shortBy == null ? '—' : s.shortBy, 'Seats still to fill',
-        s.shortBy ? 'orange' : 'green') +
+      /* The same "positions short" the Overview shows: Beeline's seats plus the
+         open requests only the workbook or a person knows about. */
+      metric('Positions short', short.total,
+        short.other ? short.beeline + ' on Beeline requests + ' + short.other + ' on requests Beeline does not have'
+          : 'Seats still to fill', short.total ? 'orange' : 'green') +
       '</div>' +
       (s.stages && (s.stages.offered || s.stages.review || s.stages.declined)
         ? '<div class="req-stages">' +
@@ -5280,15 +5301,15 @@
     var noSite = inMarket.filter(function (r) { return !r.site; }).length;
     return '<div class="filter-row">' +
       '<input class="suite-input" id="suite-search" value="' + esc(state.query) +
-      '" placeholder="Search by request, job, manager, site, or candidate…">' +
+      '" placeholder="Search by request, job, manager, building, or candidate…">' +
       (sites.length > 1 || noSite
-        ? '<select class="suite-select" id="req-site"><option value="all">All sites</option>' +
+        ? '<select class="suite-select" id="req-site"><option value="all">All buildings</option>' +
           sites.map(function (o) {
             return '<option value="' + esc(o.code) + '" ' + (state.reqSite === o.code ? 'selected' : '') + '>' +
               esc(o.label) + ' (' + o.count + ')</option>';
           }).join('') +
           (noSite ? '<option value="none" ' + (state.reqSite === 'none' ? 'selected' : '') +
-            '>No site number (' + noSite + ')</option>' : '') +
+            '>No building number (' + noSite + ')</option>' : '') +
           '</select>'
         : '') +
       '<select class="suite-select" id="req-when">' + REQ_WHEN.map(function (o) {
@@ -5392,7 +5413,7 @@
     return '<div class="suite-table-wrap"><table class="suite-table req-table"><thead><tr>' +
       '<th></th>' + sortHead('requisitions', 'request', 'Request') +
       sortHead('requisitions', 'start', 'Starts') +
-      sortHead('requisitions', 'site', 'Site / market') +
+      sortHead('requisitions', 'site', 'Building / market') +
       sortHead('requisitions', 'positions', 'Positions') +
       sortHead('requisitions', 'submitted', 'Submitted') +
       sortHead('requisitions', 'filled', 'Filled') +
@@ -5412,7 +5433,7 @@
           '<td><div class="name site-code">' + esc(r.site || '—') +
           (siteLabel(r) ? ' <span class="site-name">' + esc(siteLabel(r)) + '</span>' : '') +
           '</div><div class="sub">' + esc(r.market || 'No market') +
-          (r.marketFrom === 'site' ? ' <span class="cov-flag" title="Derived from the work-location number, not read off a profit centre.">from site</span>' : '') +
+          (r.marketFrom === 'site' ? ' <span class="cov-flag" title="Worked out from the building number.">from building</span>' : '') +
           '</div></td>' +
           '<td>' + (r.requested == null ? '<span class="score none">—</span>' : r.requested) +
           (r.requestedFrom === 'workbook' ? '<div class="sub">from the workbook</div>' : '') +
@@ -5457,7 +5478,7 @@
     var wbOnly = otherReqs(board, 'workbook');
 
     var body = board.reqs.length
-      ? reqMetrics(summarizeVisible(inMarket)) +
+      ? reqMetrics(summarizeVisible(inMarket), positionsShort(board)) +
         (board.warnings.length ? warnList(board.warnings) : '') +
         reqReconNote(board, inMarket) +
         '<section class="suite-panel">' + reqFilters(inMarket) +
@@ -5468,12 +5489,13 @@
         'No Beeline requests loaded yet. Add the daily export above to see open requests and who is on them.' +
         '</div></section>';
 
-    return hero('Beeline Requests', 'Open requests and the candidates attached to them.', 'requisition', 'Add off-board request') +
+    return hero('Beeline requests', 'Open requests and the candidates attached to them.', 'requisition', 'Add off-board request') +
       body +
       (wbOnly.length
         ? '<section class="suite-panel"><div class="suite-panel-head"><h2>In the PLX workbook, not in Beeline</h2></div>' +
           '<p class="perf-note">The workbook is edited by the client, so a request can appear there before Beeline has it — ' +
-          'or stay open after Beeline filled it. Beeline is the system of record; these are left for a person to settle.</p>' +
+          'or stay open after Beeline filled it. Beeline is the system of record; these are left for a person to settle. ' +
+          'Only the open ones count towards positions short.</p>' +
           reqTable(wbOnly, false) + '</section>'
         : '') +
       (manual.length
@@ -5483,8 +5505,8 @@
           reqTable(manual, false) + '</section>'
         : '') +
       sourceDisclosure('Beeline data sources', state.reqSync && state.reqSync.syncedAt
-        ? 'Automated exports last imported ' + ageLabel(state.reqSync.syncedAt)
-        : 'No automated export received', reqSyncBar() + reqImportPanel(), !(state.reqSync && state.reqSync.syncedAt));
+        ? 'Emailed exports last imported ' + ageLabel(state.reqSync.syncedAt)
+        : 'No emailed export received yet', reqSyncBar() + reqImportPanel(), !(state.reqSync && state.reqSync.syncedAt));
   }
 
   /* What the two sources disagree about. Shown above the table rather than buried
@@ -5496,9 +5518,9 @@
     visible.forEach(function (r) { if (r.marketUnknownSite) unknown[r.marketUnknownSite] = true; });
     var sites = Object.keys(unknown);
     if (sites.length) {
-      bits.push('<b>' + sites.length + '</b> work-location number(s) are not in the Locations list, so those ' +
-        'requests have no market: ' + sites.slice(0, 12).map(esc).join(', ') +
-        (sites.length > 12 ? '…' : '') + '. Add them under Settings → Locations.');
+      bits.push('<b>' + sites.length + '</b> building number(s) are not in the Buildings list, so those ' +
+        'requests have no market, so they show only under All markets: ' + sites.slice(0, 12).map(esc).join(', ') +
+        (sites.length > 12 ? '…' : '') + '. Add them under Settings → Buildings.');
     }
     if (s.reqsWithOpenings < s.reqs) {
       bits.push('<b>' + (s.reqs - s.reqsWithOpenings) + '</b> request(s) have no openings count from any source, ' +
@@ -5658,15 +5680,13 @@
      of its listeners) is MOVED into the suite content area, and moved back out
      before any re-render wipes the shell. */
   function reconciliation() {
-    return staleNote(state.plx.sync && state.plx.sync.syncedAt, 'The PLX workbook') +
-      staleNote(state.updatedAt, 'The RC / Beeline roster') +
+    return staleNote(state.updatedAt, 'Beeline and CRM data') +
       plxBar() + '<div id="recon-mount"></div>';
   }
 
-  /* A feed that stops arriving looks exactly like a feed with nothing new, and
-     the difference only showed up in Power Automate's raw output. Anything the
-     tool depends on being refreshed says how old it is, and says so loudly once
-     it is older than a run cycle. */
+  /* A feed that stops arriving looks exactly like a feed with nothing new.
+     Anything the tool depends on being refreshed says how old it is, and says
+     so loudly once it is older than a run cycle. */
   var STALE_AFTER_HOURS = 20;      // 8am and 4pm runs; 20h means two were missed
   // One report each morning, so 30 hours means a morning was missed outright.
   var DAILY_STALE_AFTER_HOURS = 30;
@@ -5688,27 +5708,19 @@
      nothing useful about the other. */
   /* A feed has stopped, so what is on this page is older than it looks.
 
-     This is NOT provenance, and hiding it from colleagues was wrong. Somebody
-     working a requisition board that stopped updating two days ago is making
-     decisions on stale data -- they cannot fix the flow, but they must not be
-     the last to know the numbers are old. The headline stays for everyone.
-
-     What IS provenance is the diagnosis underneath it: which automation, which
-     expired token, where to look in the run history. That is for whoever can
-     act on it. */
+     This is NOT provenance: somebody working a board that stopped updating two
+     days ago is making decisions on stale data, so everybody is told. It says
+     what is old and who to tell -- never which automation or which error code,
+     which nobody reading it can act on. */
   function staleNote(iso, what, opts) {
     opts = opts || {};
     var after = opts.after || STALE_AFTER_HOURS;
     var h = hoursSince(iso);
     if (h == null || h < after) return '';
-    return '<div class="warn-banner"><strong>' + esc(what) + ' is ' + esc(ageLabel(iso)) + '</strong>' +
-      (showsProvenance()
-        ? '<p>It should refresh ' + esc(opts.cadence || 'twice a day') + '. This usually means the Power ' +
-          'Automate flow is failing — a SharePoint connection whose token has expired is the common cause, ' +
-          'and it shows as a 401 in the flow run history.</p>'
-        : '<p>It should refresh ' + esc(opts.cadence || 'twice a day') + '. Treat what is on this page as ' +
-          'out of date and tell a manager, who can see why it stopped.</p>') +
-      '</div>';
+    return '<div class="warn-banner stale-banner" role="status"><strong>' + esc(what) + ' is ' + esc(oldLabel(iso)) +
+      ' — tell ' + esc(DATA_CONTACT) + '</strong>' +
+      '<p>It normally updates ' + esc(opts.cadence || 'twice a day') + '. Until it does, treat what is on this ' +
+      'page as out of date.</p></div>';
   }
 
   function plxBar() {
@@ -6065,8 +6077,8 @@
       '</p>' +
       '<div class="meeting-grid">' +
       '<section class="suite-panel meeting-group"><div class="suite-panel-head"><h2>Assignments</h2></div><div class="meeting-tiles">' +
-        meetingTile('Started', c.started, 'New on an HC tab', 'green') +
-        meetingTile('Ended', c.ended, 'Left every HC tab', c.ended ? 'red' : '') +
+        meetingTile('Started', c.started, 'New on a headcount tab', 'green') +
+        meetingTile('Ended', c.ended, 'No longer on any headcount tab', c.ended ? 'red' : '') +
         meetingTile('Net headcount', signed(net), c.headcountFrom + ' → ' + c.headcountTo) + '</div></section>' +
       '<section class="suite-panel meeting-group"><div class="suite-panel-head"><h2>Walkthroughs</h2></div><div class="meeting-tiles">' +
         meetingTile('Scheduled', c.wtScheduled, c.wtRescheduled ? c.wtRescheduled + ' rescheduled' : 'WT date entered') +
@@ -6179,11 +6191,12 @@
     var withExp = profile.sites.filter(function (x) { return x.expected != null; });
     var expected = withExp.length ? sumBy(withExp, 'expected') : null;
     return '<div class="meeting-strip">' +
-      meetingTile('Open positions', t.open, 'WT List rows', '') +
+      meetingTile('Open positions', t.open, 'Rows on the workbook\u2019s WT List. Not the same count as ' +
+        'Positions short on Beeline requests, which counts unfilled Beeline seats', '') +
       meetingTile('Identified', t.identified, Math.round(t.open ? t.identified / t.open * 100 : 0) + '% of open positions', 'green') +
       meetingTile('Still needed', t.needed, t.mh.needed + ' Material Handler · ' + t.op.needed + ' Operator' +
         (t.other.needed ? ' · ' + t.other.needed + ' other' : ''), t.needed ? 'red' : '') +
-      meetingTile('On roster', onRoster, expected == null ? 'HC tabs' : signed(onRoster - expected) + ' vs ' + expected + ' expected') +
+      meetingTile('On roster', onRoster, expected == null ? 'On the workbook\u2019s headcount tabs' : signed(onRoster - expected) + ' vs ' + expected + ' expected') +
       meetingTile('This week', week && week.change != null ? signed(week.change) : '—',
         week ? '+' + week.added + ' added · −' + week.removed + ' removed' : 'No weekly history yet') +
       '</div>';
@@ -6497,11 +6510,24 @@
   }
 
   /* ---------- render ---------- */
+  /* Attendance is a tab of On-Premise, and Meeting Prep a tab of Staffing.
+     Each keeps its own view (and URL); the tab row is the only thing added. */
+  function onPremiseTabs() {
+    return pageTabs('On-Premise sections', [['coverage', 'Who is here'], ['attendance', 'Attendance']],
+      state.view, 'data-nav');
+  }
+  function staffingTabs() {
+    return pageTabs('Staffing sections', [['requisitions', 'Beeline requests'], ['meeting', 'Meeting prep']],
+      state.view, 'data-nav');
+  }
   var VIEWS = {
     overview: overview, associates: associates, profile: profileView,
-    coverage: coverageView, attendance: attendance, timeoff: timeoff,
-    payroll: payrollView, requisitions: requisitions, reconciliation: reconciliation,
-    settings: settingsView, tasks: tasksView, data: dataView, meeting: meetingView
+    coverage: function () { return onPremiseTabs() + coverageView(); },
+    attendance: function () { return onPremiseTabs() + attendance(); },
+    timeoff: timeoff, payroll: payrollView,
+    requisitions: function () { return staffingTabs() + requisitions(); },
+    meeting: function () { return staffingTabs() + meetingView(); },
+    reconciliation: reconciliation, settings: settingsView, tasks: tasksView
   };
   function enhanceRenderedUi() {
     root.querySelectorAll('div[data-profile],span[data-profile]').forEach(function (el) {
@@ -6617,7 +6643,9 @@
   }
   function go(view, badge, options) {
     options = options || {};
-    if (VALID_VIEWS.indexOf(view) === -1) view = 'overview';
+    var routed = redirectRoute(view, '');
+    if (view === 'data') state.associatesTab = 'roster';
+    view = routed.view;
     state.view = view;
     if (badge !== undefined) state.profileBadge = badge;
     state.highlightId = options.record || '';
@@ -6633,8 +6661,8 @@
 
   window.addEventListener('popstate', function () {
     var params = new URLSearchParams(location.search);
-    var view = params.get('view') || 'overview';
-    state.view = VALID_VIEWS.indexOf(view) === -1 ? 'overview' : view;
+    var routed = redirectRoute(params.get('view') || 'overview', params.get('tab') || '');
+    state.view = routed.view;
     state.profileBadge = params.get('badge') || null;
     state.highlightId = params.get('record') || '';
     if (params.get('market')) state.market = params.get('market');
@@ -7129,14 +7157,8 @@
     var overviewPreset = e.target.closest('[data-overview-preset]');
     if (overviewPreset) {
       e.preventDefault();
-      var presetName = overviewPreset.dataset.overviewPreset;
-      if (presetName === 'timeoff-needs') {
-        state.timeoff.status = 'all'; state.timeoff.needsAction = true; state.timeoff.window = 'all';
-      } else if (presetName === 'requisitions-short') {
-        state.reqHealth = 'short'; state.reqWhen = 'all';
-      } else if (presetName === 'attendance-risk') {
-        state.attendanceFilters.view = 'risk'; state.attendanceFilters.points = 'high';
-      }
+      applyOverviewPreset(overviewPreset.dataset.overviewPreset);
+      state.query = '';
       go(overviewPreset.dataset.nav, undefined, { keepQuery: true });
       return;
     }
@@ -7217,22 +7239,6 @@
       render();
       return;
     }
-    if (e.target.closest('[data-test-config]')) {
-      var settingsForm = e.target.closest('[data-app-config-form]');
-      var rcValue = settingsForm && settingsForm.querySelector('[name="rcBaseUrl"]');
-      var ptoValue = settingsForm && settingsForm.querySelector('[name="ilPtoTrackerUrl"]');
-      var candidates = [rcValue, ptoValue].filter(Boolean).map(function (input) { return input.value.trim(); }).filter(Boolean);
-      var valid = candidates.every(function (value) {
-        try { var parsed = new URL(/^https?:\/\//i.test(value) ? value : 'https://' + value); return /^https?:$/.test(parsed.protocol); }
-        catch (err) { return false; }
-      });
-      state.shell.announcement = valid ? 'The configured URLs are valid. Save to publish them.' : 'One or more configured URLs is invalid.';
-      var configStatus = settingsForm && settingsForm.querySelector('#app-config-status');
-      if (configStatus) configStatus.textContent = state.shell.announcement;
-      var liveStatus = root.querySelector('.suite-live');
-      if (liveStatus) liveStatus.textContent = state.shell.announcement;
-      return;
-    }
     if (e.target.closest('[data-dismiss-toast]')) { state.shell.undo = null; render(); return; }
     if (e.target.closest('[data-undo-change]')) {
       var undo = state.shell.undo;
@@ -7276,6 +7282,14 @@
     var sh = e.target.closest('[data-set-shift]');
     if (sh) { setShift(sh.dataset.setShift); return; }
 
+    var atab = e.target.closest('[data-associates-tab]');
+    if (atab) {
+      state.associatesTab = atab.dataset.associatesTab === 'connections' ? 'connections' : 'roster';
+      state.query = '';
+      syncRoute(false);
+      render();
+      return;
+    }
     var stab = e.target.closest('[data-settings-tab]');
     if (stab) {
       state.admin.tab = stab.dataset.settingsTab;
@@ -8097,25 +8111,40 @@
       e.preventDefault();
       if (!guard('admin', 'change settings')) return;
       var configData = Object.fromEntries(new FormData(configForm));
-      var invalidUrl = ['rcBaseUrl', 'ilPtoTrackerUrl'].filter(function (key) {
-        var value = String(configData[key] || '').trim();
-        if (!value) return false;
-        try { new URL(/^https?:\/\//i.test(value) ? value : 'https://' + value); return false; } catch (err) { return true; }
-      });
-      if (invalidUrl.length) { alert('Check the URL fields before saving.'); return; }
-      var badDate = ['attendancePolicyEffective', 'attendancePolicyVerifiedAt'].filter(function (key) {
-        return configData[key] && !/^\d{4}-\d{2}-\d{2}$/.test(configData[key]);
-      });
-      if (badDate.length) { alert('Policy dates must use YYYY-MM-DD.'); return; }
+      var ptoUrl = String(configData.ilPtoTrackerUrl || '').trim();
+      if (ptoUrl) {
+        try { new URL(/^https?:\/\//i.test(ptoUrl) ? ptoUrl : 'https://' + ptoUrl); }
+        catch (err) { alert('The PTO tracker link is not a web address. Check it before saving.'); return; }
+      }
+      if (!parseAttendanceBands(configData.attendanceBands)) {
+        alert('Point levels must be four numbers, each higher than the last, separated by commas — for example 3,5,7,9.');
+        return;
+      }
+      var rolling = String(configData.attendanceRollingDays || '').trim();
+      if (rolling && !/^[1-9]\d*$/.test(rolling)) {
+        alert('"Points expire after" must be a whole number of days, or blank for never.');
+        return;
+      }
+      /* The switch stores WHEN it was switched on, and keeps that date while it
+         stays on. Switching it off also clears the old verified date, so a
+         policy confirmed the old way can be un-confirmed too. */
+      var switchedOn = !!configData.attendancePolicyConfirmed;
+      var wasConfirmed = appConfigValue('attendancePolicyConfirmed');
+      configData.attendancePolicyConfirmed = switchedOn ? (wasConfirmed || today()) : '';
       var saves = APP_SETTINGS.map(function (meta) {
         return SuiteData.saveRecord('appConfig', { id: 'CFG-' + meta.key, key: meta.key,
           value: String(configData[meta.key] || '').trim(), label: meta.label });
       });
+      if (!switchedOn && appConfigValue('attendancePolicyVerifiedAt')) {
+        saves.push(SuiteData.saveRecord('appConfig', { id: 'CFG-attendancePolicyVerifiedAt',
+          key: 'attendancePolicyVerifiedAt', value: '', label: 'Attendance policy verified date' }));
+      }
       state.shell.announcement = 'Saving settings.';
       Promise.all(saves).then(function () { return SuiteData.loadCollection('appConfig'); }).then(function (rows) {
         state.admin.appConfig = rows;
         state.stores.appConfig = rows;
         state.shell.announcement = 'Settings saved.';
+        rebuild();
         render();
       }).catch(function (err) { alert('The settings could not be saved.\n\n' + err.message); });
       return;
@@ -8145,7 +8174,7 @@
       var duplicate = (state.admin[whichList] || []).some(function (row) {
         return row.id !== id && String(row[identity] || '').toLowerCase() === String(draft[identity]).trim().toLowerCase();
       });
-      if (duplicate) { alert('That ' + (whichList === 'locations' ? 'site number' : 'shift') + ' already exists.'); return; }
+      if (duplicate) { alert('That ' + (whichList === 'locations' ? 'building number' : 'shift') + ' already exists.'); return; }
       draft.id = id;
       var originalListRow = (state.admin[whichList] || []).filter(function (row) { return row.id === id; })[0];
       draft.active = originalListRow ? originalListRow.active !== false : true;

@@ -1,6 +1,8 @@
 /* A feed that stops arriving looks exactly like a feed with nothing new. The
-   difference has to be visible in the tool, not only in Power Automate's run
-   history -- that is how a failing 4pm upload went unnoticed. */
+   difference has to be visible in the tool -- that is how a failing 4pm upload
+   went unnoticed. It is said in plain words: what is old, and who to tell.
+   Never an automation's name or an HTTP code, which nobody reading it can act
+   on. And it is said ONCE, in the header, not in three places. */
 const { JSDOM } = require('jsdom');
 const fs = require('fs');
 const R = require('path').join(__dirname, '..') + '/';
@@ -45,22 +47,28 @@ const send = updatedAt => d.dispatchEvent(new w.CustomEvent('geodis:records', { 
   w.__setRole('manager');
   await settle(40);
 
-  console.log('— a fresh roster says nothing alarming —');
+  const fresh = () => $('.suite-fresh');
+  console.log('— one freshness indicator, not three —');
   send(hoursAgo(3));
-  t('no stale warning on the overview', d.body.textContent.indexOf('should refresh twice a day') === -1);
+  t('there is exactly one', d.querySelectorAll('.suite-fresh').length === 1);
+  t('no sidebar footer repeating it', !$('.suite-nav-footer'));
+  t('no "source health" list in the account menu', !$('.account-source-health'));
+  t('a fresh roster says when it updated', /^Updated /.test(fresh().textContent));
+  t('and nothing alarming', !fresh().classList.contains('stale'));
 
   console.log('— a roster that has stopped arriving —');
   send(hoursAgo(30));
-  t('the overview warns', d.body.textContent.indexOf('RC / Beeline roster is') !== -1);
-  t('it says how old', d.body.textContent.indexOf('30 hours ago') !== -1);
-  t('and points at the likely cause', d.body.textContent.indexOf('401') !== -1);
-  t('naming the flow, not the tool', d.body.textContent.indexOf('Power Automate') !== -1);
+  t('the header says what is old', fresh().textContent.indexOf('Roster data is 30 hours old') !== -1);
+  t('and who to tell', /tell Cody/.test(fresh().textContent));
+  t('it is marked as stale', fresh().classList.contains('stale'));
+  t('no HTTP code', !/\b401\b|HTTP/.test(d.body.textContent));
+  t('no automation named', d.body.textContent.indexOf('Power Automate') === -1);
 
   console.log('— the boundary —');
   send(hoursAgo(19));
-  t('19 hours is still within a run cycle', d.body.textContent.indexOf('should refresh twice a day') === -1);
+  t('19 hours is still within a run cycle', !fresh().classList.contains('stale'));
   send(hoursAgo(21));
-  t('21 hours means two runs were missed', d.body.textContent.indexOf('should refresh twice a day') !== -1);
+  t('21 hours means two runs were missed', fresh().classList.contains('stale'));
 
   /* The workbook is not automated -- it lives in another Microsoft tenant, so
      somebody uploads it. Its absence must point at the upload, not at a Power
@@ -80,7 +88,7 @@ const send = updatedAt => d.dispatchEvent(new w.CustomEvent('geodis:records', { 
   click($('[data-nav="overview"]'));
   click($('[data-nav="reconciliation"]'));
   t('the age is shown next to the counts', d.body.textContent.indexOf('40 hours ago') !== -1);
-  t('and it is flagged as stale', d.body.textContent.indexOf('PLX workbook is') !== -1);
+  t('and it is flagged as stale', fresh().textContent.indexOf('PLX workbook data is 40 hours old') !== -1);
   t('the counts are still shown, not hidden', d.body.textContent.indexOf('314') !== -1);
 
   // Past two days it switches to days, which reads better than "73 hours".
@@ -95,7 +103,7 @@ const send = updatedAt => d.dispatchEvent(new w.CustomEvent('geodis:records', { 
   await w.SuiteData.loadPlxSync().then(s => { w.GEODISSuite.state.plx.sync = s; });
   click($('[data-nav="overview"]'));
   click($('[data-nav="reconciliation"]'));
-  t('no warning', d.body.textContent.indexOf('PLX workbook is') === -1);
+  t('no warning', fresh().textContent.indexOf('PLX workbook') === -1);
   t('but the age is still stated', d.body.textContent.indexOf('2 hours ago') !== -1);
 
   /* The Beeline exports arrive in TWO emails, and the failure that actually
@@ -120,7 +128,7 @@ const send = updatedAt => d.dispatchEvent(new w.CustomEvent('geodis:records', { 
   await showReqs();
   t('both are named', txt().indexOf('GEODIS Open Reqs') !== -1 && txt().indexOf('Candidate Status per Req') !== -1);
   t('with their age', txt().indexOf('3 hours ago') !== -1);
-  t('and no warning', txt().indexOf('It should refresh every morning') === -1);
+  t('and no warning', txt().indexOf('It normally updates every morning') === -1);
 
   console.log('— one rule broke, the other kept working —');
   reqSync = { syncedAt: hoursAgo(3), reqs: 110, candidates: 633,
@@ -128,7 +136,9 @@ const send = updatedAt => d.dispatchEvent(new w.CustomEvent('geodis:records', { 
                candidates: { fileName: 'Cand.xlsx', receivedAt: hoursAgo(50), rowCount: 610 } } };
   await showReqs();
   t('the stale half is flagged even though the import just ran',
-    txt().indexOf('It should refresh every morning') !== -1);
+    txt().indexOf('It normally updates every morning') !== -1);
+  t('in the words a manager can act on', txt().indexOf('Beeline data is 2 days old — tell Cody') !== -1);
+  t('the header agrees', fresh().textContent.indexOf('Beeline data is 2 days old') !== -1);
   t('it says how old that half is', txt().indexOf('2 days ago') !== -1);
   t('the fresh half still reads as fresh', txt().indexOf('3 hours ago') !== -1);
   t('and the counts are still shown, not hidden', txt().indexOf('110 requests') !== -1);

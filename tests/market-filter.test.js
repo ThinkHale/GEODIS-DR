@@ -53,8 +53,9 @@ w.fetch = url => {
 const d = w.document, $ = s => d.querySelector(s), $$ = s => Array.from(d.querySelectorAll(s));
 const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
 const pickMarket = m => { const s = $('#market-picker'); s.value = m; s.dispatchEvent(new w.Event('change', { bubbles: true })); };
-const metrics = () => $$('.metric').map(el => el.querySelector('.metric-value').textContent.trim());
-const priorities = () => $$('.overview-priority').map(el => el.querySelector('strong').textContent.trim());
+// The Overview: its three headline numbers and its five action cards.
+const stat = k => { const el = $('[data-overview-stat="' + k + '"]'); return el ? el.querySelector('.overview-stat-value').textContent.trim() : null; };
+const card = k => { const el = $('[data-overview-card="' + k + '"]'); return el ? el.querySelector('.overview-card-count').textContent.trim() : null; };
 const bodyText = () => d.body.textContent;
 
 setTimeout(() => {
@@ -65,40 +66,37 @@ setTimeout(() => {
   t('both markets offered', bodyText().indexOf('Chicago') !== -1 && bodyText().indexOf('St. Louis') !== -1);
 
   console.log('— overview, all markets —');
-  let m = metrics();
-  t('3 active associates', m[0] === '3');
-  t('2 pending time-off', m[2] === '2');
-  t('2 reconciliation exceptions', priorities()[0] === '2');
+  t('3 active associates', stat('active') === '3');
+  t('2 pending time-off', card('time-off') === '2');
+  t('2 out of sync', card('out-of-sync') === '2');
+  // 4 + 4 + 2 open seats, the market-less one included under All markets.
+  t('positions short counts every market', stat('short') === '10');
 
   console.log('— overview, scoped to Chicago (the reported bug) —');
   pickMarket('Chicago');
-  m = metrics();
-  t('active narrows to 2', m[0] === '2');
-  t('pending time-off narrows to 1', m[2] === '1');
-  t('exceptions narrow to 1', priorities()[0] === '1');
-  t('St. Louis associate gone from the roster note', bodyText().indexOf('3 on the assignment roster') === -1);
-  t('time-off activity shows only Chicago', bodyText().indexOf('Sam Lou') === -1);
-  t('requisition table shows only Chicago + unassigned',
-    bodyText().indexOf('R-CHI') !== -1 && bodyText().indexOf('R-STL') === -1);
-  t('an unassigned requisition stays visible', bodyText().indexOf('R-ANY') !== -1);
-  t('at-risk count is market-scoped', bodyText().indexOf('1') !== -1);
+  t('active narrows to 2', stat('active') === '2');
+  t('pending time-off narrows to 1', card('time-off') === '1');
+  t('out of sync narrows to 1', card('out-of-sync') === '1');
+  t('time-off timeline shows only Chicago', bodyText().indexOf('Sam Lou') === -1);
+  // A request with no market belongs to no branch: it is not Chicago's to fill.
+  t('positions short: Chicago only, not the unassigned request', stat('short') === '4');
 
   console.log('— overview, scoped to St. Louis —');
   pickMarket('St. Louis');
-  m = metrics();
-  t('active narrows to 1', m[0] === '1');
-  t('pending time-off narrows to 1', m[2] === '1');
-  t('attendance rate is computed from St. Louis only', m[1] === '100%');
+  t('active narrows to 1', stat('active') === '1');
+  t('pending time-off narrows to 1', card('time-off') === '1');
+  t('attendance rate is computed from St. Louis only', stat('attendance') === '100%');
   pickMarket('Chicago');
-  t('Chicago attendance rate differs', metrics()[1] === '50%');
+  t('Chicago attendance rate differs', stat('attendance') === '50%');
 
   console.log('— associates —');
   click($('[data-nav="associates"]'));
   t('only Chicago rows', $$('.suite-table tbody tr').length === 2);
   t('St. Louis associate absent', bodyText().indexOf('Sam Lou') === -1);
 
-  console.log('— attendance —');
-  click($('[data-nav="attendance"]'));
+  console.log('— attendance (a tab of On-Premise) —');
+  click($('[data-nav="coverage"]'));
+  click($('.page-tabs [data-nav="attendance"]'));
   t('only Chicago occurrences', $$('.suite-table tbody tr').length === 1);
   t('St. Louis occurrence hidden', bodyText().indexOf('Sam Lou') === -1);
 
@@ -111,7 +109,7 @@ setTimeout(() => {
   const ids = bodyText();
   t('Chicago requisition shown', ids.indexOf('R-CHI') !== -1);
   t('St. Louis requisition hidden', ids.indexOf('R-STL') === -1);
-  t('unassigned requisition still shown', ids.indexOf('R-ANY') !== -1);
+  t('a request with no market is not shown under Chicago', ids.indexOf('R-ANY') === -1);
 
   console.log('— the market survives navigation and reload —');
   click($('[data-nav="overview"]'));
@@ -132,11 +130,13 @@ setTimeout(() => {
   w.GEODISSuite.state.market = 'Nowhere';
   d.dispatchEvent(new w.CustomEvent('geodis:records', { detail: { records } }));
   t('unknown market falls back to all', w.GEODISSuite.state.market === 'all');
-  t('and the roster is visible again', metrics()[0] === '3');
+  t('and the roster is visible again', stat('active') === '3');
 
   console.log('— back to all markets —');
   pickMarket('all');
-  t('everything returns', metrics()[0] === '3');
+  t('everything returns', stat('active') === '3');
+  click($('[data-nav="requisitions"]'));
+  t('the unassigned request shows under All markets', bodyText().indexOf('R-ANY') !== -1);
   click($('[data-nav="associates"]'));
   t('all three associates listed', $$('.suite-table tbody tr').length === 3);
 

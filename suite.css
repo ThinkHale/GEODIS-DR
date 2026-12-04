@@ -802,3 +802,49 @@ button.metric.selected{box-shadow:inset 0 -3px 0 var(--suite-blue);background:#f
 .meeting-fold>summary::-webkit-details-marker{display:none}
 .meeting-fold>summary::before{content:"";width:7px;height:7px;border-right:2px solid var(--suite-muted);border-bottom:2px solid var(--suite-muted);transform:rotate(-45deg);margin-right:2px;transition:transform .15s}
 .meeting-fold[open]>summary::before{transform:rotate(45deg)}
+
+/* ---------- Overview: five action cards, three numbers, what is coming up ----------
+   The count sits on its own line above the label, so a large number can never
+   run into the words beside it. */
+.overview-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.overview-card{display:flex;flex-direction:column;gap:6px;min-width:0;padding:16px 16px 14px;background:#fff;border:1px solid var(--suite-line);border-top:3px solid var(--suite-green)}
+.overview-card.attention{border-top-color:var(--suite-orange)}
+.overview-card-count{font:700 34px/1 'Barlow Semi Condensed',sans-serif;color:var(--suite-text)}
+.overview-card.clear .overview-card-count{color:var(--suite-muted)}
+.overview-card-title{margin:0;font:700 14px/1.25 'Barlow Semi Condensed',sans-serif;text-transform:uppercase;letter-spacing:.35px}
+.overview-card-detail{flex:1;margin:0;color:var(--suite-muted);font-size:11.5px;line-height:1.45}
+.overview-card .suite-btn{align-self:flex-start;margin-top:4px}
+.overview-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.overview-stat{min-width:0;padding:16px 18px;border-right:1px solid var(--suite-line)}
+.overview-stat:last-child{border-right:0}
+.overview-stat-label{color:var(--suite-muted);font:600 10.5px 'Barlow Semi Condensed',sans-serif;text-transform:uppercase;letter-spacing:.055em}
+.overview-stat-value{margin-top:6px;font:700 30px/1.05 'Barlow Semi Condensed',sans-serif}
+.overview-stat-note{margin-top:4px;color:var(--suite-muted);font-size:10.75px;line-height:1.3}
+@media(max-width:720px){.overview-cards{grid-template-columns:1fr 1fr;gap:9px}.overview-card{padding:13px}.overview-card-count{font-size:28px}
+  .overview-stat{border-right:0;border-bottom:1px solid var(--suite-line)}.overview-stat:last-child{border-bottom:0}}
+
+/* Tabs inside a page: On-Premise › Attendance, Staffing › Meeting prep,
+   Associates › Connections. They share the payroll tab look. */
+.page-tabs{border-bottom:0;padding-left:0;padding-right:0}
+
+/* The one freshness indicator. Quiet when fresh; when something is old it is
+   the one thing in the header that stands out, and it stays visible on phones. */
+.suite-fresh{cursor:default}
+.suite-fresh.stale{color:var(--suite-red);font-weight:600}
+@media(max-width:980px){.suite-refresh-label.suite-fresh.stale{display:block;margin:0;padding:0;border:0;white-space:normal;font-size:10.5px;line-height:1.3;max-width:180px}}
+
+/* The LEGO export: one row on the Associates roster. */
+.roster-export{padding:14px 16px;margin-bottom:14px}
+.roster-export-row{display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap}
+.roster-export-row>div:first-child{flex:1;min-width:220px}
+.roster-export h2{margin:0;font:700 14px 'Barlow Semi Condensed',sans-serif;text-transform:uppercase;letter-spacing:.35px}
+.roster-export .data-description{margin:3px 0 0;color:var(--suite-muted);font-size:11.5px}
+.roster-export .suite-field{min-width:200px}
+
+/* An on/off setting reads as a switch, not as a form field to fill in. */
+.suite-switch{flex-direction:row;align-items:center;gap:10px;cursor:pointer}
+.suite-switch input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;width:38px;height:22px;padding:0;border:0;border-radius:11px;background:#c3ccd8;position:relative;cursor:pointer;transition:background .15s}
+.suite-switch input[type=checkbox]:before{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
+.suite-switch input[type=checkbox]:checked{background:var(--suite-green)}
+.suite-switch input[type=checkbox]:checked:before{transform:translateX(16px)}
+.suite-switch input[type=checkbox]:focus-visible{outline:2px solid var(--suite-blue);outline-offset:2px}

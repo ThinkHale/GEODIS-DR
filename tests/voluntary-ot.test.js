@@ -80,6 +80,8 @@ w.fetch = (url, opt) => {
 const d = w.document, $ = s => d.querySelector(s), $$ = s => Array.from(d.querySelectorAll(s));
 const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
 const settle = ms => new Promise(r => setTimeout(r, ms));
+const preset = v => click($('.filter-row [data-cov-preset="' + v + '"]') || $('[data-cov-preset="' + v + '"]'));
+const pressed = () => { const b = $('.filter-row [data-cov-preset][aria-pressed="true"]'); return b ? b.dataset.covPreset : ''; };
 const rowFor = name => $$('.cov-row').filter(r => r.textContent.indexOf(name) !== -1)[0];
 const tile = label => {
   const m = $$('.metric').filter(x => x.querySelector('.metric-label').textContent.trim() === label)[0];
@@ -99,7 +101,8 @@ const tile = label => {
   await settle(160);
 
   console.log('— nobody has touched a filter —');
-  t('the page opens on Exceptions only', $('#cov-status').value === 'exceptions');
+  t('the page opens on Exceptions only', pressed() === 'exceptions');
+  t('the fifteen-option status dropdown is gone', !$('#cov-status'));
   const vic = rowFor('Volunteer, Vic');
   t('the unscheduled associate is on screen anyway', !!vic);
   t('read as Unscheduled, not as an absence',
@@ -119,11 +122,9 @@ const tile = label => {
     tile('Not in timeclock') !== null && tile('On the clock, unscheduled') !== null);
 
   console.log('— asking who is actually on the floor —');
-  const opts = Array.from($('#cov-status').options).map(o => o.value);
-  t('"On the clock now" is offered', opts.indexOf('onclock') !== -1);
-  t('separately from "On shift now"', opts.indexOf('onshift') !== -1);
-  $('#cov-status').value = 'onclock';
-  $('#cov-status').dispatchEvent(new w.Event('change', { bubbles: true }));
+  t('"On the clock now" is offered', !!$('.filter-row [data-cov-preset="onclock"]'));
+  t('separately from "On shift now" (the Coverage tile)', !!$('.metric-strip [data-cov-preset="onshift"]'));
+  preset('onclock');
   await settle(60);
   t('it lists the person working OT', !!rowFor('Volunteer, Vic'));
   t('alongside the person on shift', !!rowFor('Onshift, Ada'));
@@ -132,8 +133,7 @@ const tile = label => {
   /* "On shift now" is the filter a supervisor reaches for by name, and it used
      to answer the narrower question of who was EXPECTED -- so Vic, standing on
      the floor on voluntary OT, was the one person it left out. */
-  $('#cov-status').value = 'onshift';
-  $('#cov-status').dispatchEvent(new w.Event('change', { bubbles: true }));
+  click($('.metric-strip [data-cov-preset="onshift"]'));
   await settle(60);
   t('"On shift now" keeps the person on the floor with no shift', !!rowFor('Volunteer, Vic'));
   t('alongside the person working theirs', !!rowFor('Onshift, Ada'));
@@ -145,8 +145,7 @@ const tile = label => {
     $$('.metric-note').some(n => /\b1 of 2 on-shift associates present\b/.test(n.textContent)));
 
   console.log('— documenting it costs nothing —');
-  $('#cov-status').value = 'exceptions';
-  $('#cov-status').dispatchEvent(new w.Event('change', { bubbles: true }));
+  preset('exceptions');
   await settle(60);
   const vicRow = rowFor('Volunteer, Vic');
   const disp = vicRow.querySelector('select.cov-disp');

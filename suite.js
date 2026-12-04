@@ -202,6 +202,15 @@
     var value = params.get(key);
     return allowed.indexOf(value) !== -1 ? value : fallback;
   }
+  /* `site` used to mean four different things -- an On-Premise location, an
+     attendance location, a Beeline work site and a payroll location -- so a
+     link copied from one page could quietly filter another. Each now has its
+     own name; the old `site` is still read so links already shared keep working. */
+  var SITE_PARAM = { coverage: 'location', attendance: 'attendanceSite', requisitions: 'workSite',
+    payroll: 'payrollSite' };
+  function routeSite(params, view) {
+    return params.get(SITE_PARAM[view]) || params.get('site') || 'all';
+  }
   function applyRouteFilters(params) {
     if (state.view === 'associates') {
       state.statusFilter = routeChoice(params, 'status', ['all', 'Active', 'Ended'], 'all');
@@ -220,10 +229,10 @@
       state.tasks.showDone = params.get('done') === '1';
     } else if (state.view === 'coverage') {
       state.coverage.statusFilter = params.get('status') || 'exceptions';
-      state.coverage.location = params.get('site') || 'all';
+      state.coverage.location = routeSite(params, 'coverage');
     } else if (state.view === 'attendance') {
       state.attendanceFilters.view = routeChoice(params, 'mode', ['occurrences', 'risk'], 'occurrences');
-      state.attendanceFilters.type = params.get('type') || 'all'; state.attendanceFilters.location = params.get('site') || 'all';
+      state.attendanceFilters.type = params.get('type') || 'all'; state.attendanceFilters.location = routeSite(params, 'attendance');
       state.attendanceFilters.points = routeChoice(params, 'points', ['all', 'positive', 'high', 'zero'], 'all');
       state.attendanceFilters.excused = routeChoice(params, 'excused', ['all', 'yes', 'no'], 'all');
       state.attendanceFilters.unmatched = params.get('unmatched') === '1';
@@ -233,11 +242,11 @@
       state.timeoff.window = routeChoice(params, 'window', ['all', 'upcoming', 'next30', 'past'], 'all');
       state.timeoff.needsAction = params.get('needs') === '1'; state.timeoff.showCompleted = params.get('completed') === '1';
     } else if (state.view === 'requisitions') {
-      state.reqHealth = params.get('health') || 'all'; state.reqSite = params.get('site') || 'all';
+      state.reqHealth = params.get('health') || 'all'; state.reqSite = routeSite(params, 'requisitions');
       state.reqWhen = params.get('when') || 'all';
     } else if (state.view === 'payroll') {
       state.payroll.discrepancyStatus = params.get('status') || 'all';
-      state.payroll.discrepancyLocation = params.get('site') || 'all';
+      state.payroll.discrepancyLocation = routeSite(params, 'payroll');
       state.payroll.missingDate = params.get('missing') === '1';
       state.payroll.afterCloseOnly = params.get('afterClose') === '1';
       state.payroll.review = routeChoice(params, 'review', ['all', 'reviewed', 'unreviewed'], 'all');
@@ -338,6 +347,26 @@
     if (isNaN(d.getTime())) return raw;
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: withYear === false ? undefined : 'numeric' });
   }
+  /* One way to SHOW a name: "First Last", in proper case. The roster carries
+     whatever each source typed -- "abanoub zekri", "Aceves, Jose", "LUZ
+     GRACHEN" -- and a list in three formats reads as three kinds of record.
+     Display only: the stored name, and every key matched on, are untouched.
+     A word already in mixed case ("McDonald", "DeLeon") is left as typed. */
+  function displayName(name) {
+    var raw = String(name == null ? '' : name).trim().replace(/\s+/g, ' ');
+    if (!raw) return '';
+    var comma = raw.indexOf(',');
+    if (comma !== -1) {
+      var last = raw.slice(0, comma).trim(), first = raw.slice(comma + 1).trim();
+      raw = first ? first + ' ' + last : last;
+    }
+    return raw.split(' ').map(function (word) {
+      if (word !== word.toLowerCase() && word !== word.toUpperCase()) return word;
+      return word.toLowerCase().replace(/(^|[-'’])([a-z])/g, function (m, sep, ch) {
+        return sep + ch.toUpperCase();
+      });
+    }).join(' ');
+  }
 
   /* ---------- identifying an associate ----------
      Three numbers follow these people around and they are not interchangeable:
@@ -391,6 +420,13 @@
     var stores = {
       attendance: state.stores.attendance,
       timeOff: state.stores.timeOff,
+      /* Passed so a FORMER associate keeps a profile for these too. Without
+         them only attendance and time off held a badge open, so a payroll
+         issue, a task or a phone number for somebody who had left read
+         "Not matched to a profile" with nowhere to open. */
+      discrepancies: state.stores.discrepancies,
+      tasks: state.stores.tasks,
+      contacts: state.stores.contacts,
       performance: state.stores.performance,
       shifts: state.stores.shifts,
       locations: state.stores.locations,
@@ -407,6 +443,8 @@
       ptoCover: function (requests, iso) {
         for (var i = 0; i < (requests || []).length; i++) {
           var r = requests[i];
+          // A sick or left-early report is an occurrence, never an excuse for one.
+          if (isAttendanceReport(r)) continue;
           if (TimeOffCore.isExcused(r.status) && TimeOffCore.coversDate(r, iso)) return r;
         }
         return null;
@@ -692,7 +730,7 @@
     if (state.view === 'settings') extras.tab = state.admin.tab;
     else if (state.view === 'payroll') {
       extras.tab = state.payroll.tab; extras.status = state.payroll.discrepancyStatus;
-      extras.site = state.payroll.discrepancyLocation; extras.missing = state.payroll.missingDate ? '1' : '';
+      extras[SITE_PARAM.payroll] = state.payroll.discrepancyLocation; extras.missing = state.payroll.missingDate ? '1' : '';
       extras.afterClose = state.payroll.afterCloseOnly ? '1' : ''; extras.review = state.payroll.review;
     } else if (state.view === 'associates') {
       extras.status = state.statusFilter; extras.quick = state.associateQuick;
@@ -701,17 +739,17 @@
       extras.kind = state.tasks.kind; extras.status = state.tasks.status; extras.urgency = state.tasks.urgency;
       extras.source = state.tasks.source; extras.done = state.tasks.showDone ? '1' : '';
     } else if (state.view === 'coverage') {
-      extras.status = state.coverage.statusFilter; extras.site = state.coverage.location;
+      extras.status = state.coverage.statusFilter; extras[SITE_PARAM.coverage] = state.coverage.location;
     } else if (state.view === 'attendance') {
       extras.mode = state.attendanceFilters.view; extras.type = state.attendanceFilters.type;
-      extras.site = state.attendanceFilters.location; extras.points = state.attendanceFilters.points;
+      extras[SITE_PARAM.attendance] = state.attendanceFilters.location; extras.points = state.attendanceFilters.points;
       extras.excused = state.attendanceFilters.excused; extras.unmatched = state.attendanceFilters.unmatched ? '1' : '';
       extras.from = state.attendanceFilters.from; extras.to = state.attendanceFilters.to;
     } else if (state.view === 'timeoff') {
       extras.status = state.timeoff.status; extras.type = state.timeoff.type; extras.window = state.timeoff.window;
       extras.needs = state.timeoff.needsAction ? '1' : ''; extras.completed = state.timeoff.showCompleted ? '1' : '';
     } else if (state.view === 'requisitions') {
-      extras.health = state.reqHealth; extras.site = state.reqSite; extras.when = state.reqWhen;
+      extras.health = state.reqHealth; extras[SITE_PARAM.requisitions] = state.reqSite; extras.when = state.reqWhen;
     }
     return extras;
   }
@@ -925,18 +963,26 @@
   }
 
   function shiftImportPanel(total, tagged) {
-    var imp = state.shiftImport;
     return '<section class="suite-panel shift-import"><div class="suite-panel-head">' +
-      '<h2>Shift tags</h2><div class="suite-actions">' +
-      (mayImport() ? '<label class="suite-btn cov-pick' + (tagged ? '' : ' primary') + '">Import PLX workbook' +
-      '<input type="file" accept=".xlsx,.xls" data-shift-book aria-label="Import PLX workbook"></label>' : '') +
-      '</div></div>' +
+      '<h2>Shift tags</h2></div>' +
       (showsProvenance()
         ? '<p class="perf-note"><b>' + tagged + '</b> of ' + total + ' associates in this view carry a shift tag. ' +
-          'The weekly WFM schedule only covers people rostered that week, so a tag is what puts everyone else in the ' +
-          'right headcount block. Import the workbook once, then set the shift on new associates as they start.</p>'
+          'Set the shift on new associates as they start.</p>'
         : '') +
-      (imp ? shiftImportReport(imp) : '') + '</section>';
+      workbookPointer() + '</section>';
+  }
+  /* The one place the PLX workbook is uploaded is On-Premise. Anywhere else
+     that used to take it -- Associates, Settings › Shifts, Reconciliation --
+     says so in one line, because three uploads that each did a different part
+     of the job meant nobody could tell which one they had just done. */
+  function workbookPointer() {
+    var sync = state.plx.sync;
+    return '<p class="workbook-pointer">' +
+      (sync && sync.syncedAt
+        ? 'Shifts come from the PLX workbook, last uploaded ' + esc(formatDate(sync.syncedAt)) +
+          ' (' + esc(ageLabel(sync.syncedAt)) + '). '
+        : 'Shifts come from the PLX workbook, which has not been uploaded yet. ') +
+      '<a href="' + routeHref('coverage') + '" data-nav="coverage">Upload it on On-Premise</a>.</p>';
   }
   /* What an import just did. The headline stays for whoever ran it -- silence
      after uploading a file is worse than any amount of detail -- but the list of
@@ -952,112 +998,53 @@
         : '') + '</div>';
   }
 
-  /* Reads the whole workbook: the "Geodis Key" tab for the shift vocabulary and
-     every "<site> - HC" tab for the per-associate assignment. */
-  function readShiftWorkbook(file) {
-    var reader = new FileReader();
-    reader.onload = function (e) {
-      try {
-        var wb = XLSX.read(e.target.result, { type: 'array' });
-        var sheets = wb.SheetNames.map(function (n) {
-          return { name: n, aoa: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }) };
-        });
-        var keySheet = sheets.filter(function (x) { return ShiftKey.KEY_SHEET.test(x.name); })[0];
-        var key = keySheet ? ShiftKey.parseShiftKey(keySheet.aoa) : null;
-        var hc = ShiftKey.parseHeadcount(sheets, ScheduleCore.rosterKey);
-        if (!hc.people.length) {
-          throw new Error('No "<site> - HC" tabs with an "Employee  Name" column were found.');
-        }
-        /* Whose workbook this is decides what it may replace. Checked before any
-           write: the save below replaces whole collections. */
-        var target = workbookMarket(), tag = ShiftKey.workbookMarketTag(target);
-        // The same check as the upload: an older server would drop the market tag.
-        if (tag && !(state.plx.sync && state.plx.sync.market && !ShiftKey.isDefaultMarket(state.plx.sync.market))) {
-          throw new Error('the server has not been updated to keep ' + tag + '\'s workbook apart from ' +
-            'Chicago\'s yet. Nothing was changed.');
-        }
-        var siteMarket = ReqsCore.siteMarketIndex(state.stores.locations);
-        var owner = ShiftKey.checkWorkbookMarket(hc.sheets.map(function (x) { return x.building; }),
-          target || ShiftKey.DEFAULT_WORKBOOK_MARKET, siteMarket);
-        if (!owner.ok) throw new Error(owner.error);
-        /* Hours somebody supplied by hand outlive the import that had none.
-           The Key is re-read every time; an override is a decision about a gap
-           in it, and re-importing must not silently undo it. */
-        var overrides = ShiftKey.overrideIndex(state.stores.shiftKey);
-        var records = ShiftKey.toShiftRecords(hc, key, overrides).map(function (r) {
-          return tag ? Object.assign({}, r, { workbookMarket: tag }) : r;
-        });
-        var warnings = (key ? key.warnings : ['No "Geodis Key" tab was found, so shift hours are unknown.'])
-          .concat(hc.warnings)
-          .concat(ShiftKey.validateAgainstKey(hc, key));
+  /* The Geodis Key, from the same file the On-Premise upload just sent to the
+     server. The server reads the workbook for shift tags, open orders,
+     attendance and phone numbers, but it does not keep the Key itself -- and
+     the Key is what Settings › Shifts lists and where hours somebody supplied
+     by hand live. So the one upload finishes the job here, after the server
+     has accepted the file (and checked whose market it belongs to).
 
-        var keyRecords = ShiftKey.toKeyRecords(key).map(function (r) {
-          var manual = ShiftKey.overrideFor(overrides, r.building, r.shift, r.accountNum);
-          if (!manual) return r;
-          var prior = (state.stores.shiftKey || []).filter(function (x) { return x.id === r.id; })[0] || {};
-          return Object.assign({}, r, { hoursOverride: manual,
-            hoursSetBy: prior.hoursSetBy || '', hoursSetAt: prior.hoursSetAt || '' });
-        }).map(function (r) { return tag ? Object.assign({}, r, { workbookMarket: tag }) : r; });
-
-        /* Both saves replace their whole collection, so what belongs to another
-           market is carried over untouched. A tag somebody set by hand is kept
-           when its site is in another market; for this market it goes, as an
-           import always did. With no other market's workbook stored, Chicago's
-           import saves exactly what it always saved. */
-        var otherSite = function (b) {
-          var m = siteMarket.get(String(b || ''));
-          return !!m && !ShiftKey.sameWorkbookMarket({ workbookMarket: ShiftKey.workbookMarketTag(m) }, target);
-        };
-        var keepShift = function (r) {
-          if (!r) return false;
-          if (r.source === 'PLX workbook') return !ShiftKey.sameWorkbookMarket(r, target);
-          return tag ? !siteMarket.get(String(r.building || '')) || otherSite(r.building) : otherSite(r.building);
-        };
-        var keepKey = function (r) { return !!r && !ShiftKey.sameWorkbookMarket(r, target); };
-        var imported = records.length;
-        records = records.concat((state.stores.shifts || []).filter(keepShift));
-        var keptKeyRows = (state.stores.shiftKey || []).filter(keepKey);
-
-        state.shiftKey = key;
-        state.shiftImport = { headline: 'Reading ' + imported + ' shift tags…', warnings: [] };
-        render();
-
-        /* Both halves of the workbook, stored together. The Key used to be read
-           and thrown away, which meant the shift vocabulary lived only in this
-           browser tab until it was reloaded -- and a shift with nobody on it
-           was never recorded at all. Saved in the same pass so the two can
-           never describe different imports. */
-        SuiteData.replaceCollection('shifts', records).then(function () {
-          state.stores.shifts = records;
-          var allKeys = keyRecords.concat(keptKeyRows);
-          return keyRecords.length
-            ? SuiteData.replaceCollection('shiftKey', allKeys).then(function () {
-                state.stores.shiftKey = allKeys;
-              })
-            : null;
-        }).then(function () {
-          rebuild();
-          var matched = allProfiles().filter(function (p) { return !!p.shift; }).length;
-          state.shiftImport = {
-            headline: imported + ' shift tags imported from ' + hc.sheets.length + ' site tabs' +
-              (target ? ' for ' + target : '') + ' · ' +
-              matched + ' matched a roster profile by name' +
-              (keyRecords.length ? ' · ' + keyRecords.length + ' shifts from the Geodis Key' : ''),
-            warnings: warnings
-          };
-          render();
-        }).catch(function (err) {
-          state.shiftImport = { failed: true, headline: 'Could not save the shift tags: ' + err.message, warnings: [] };
-          render();
-        });
-      } catch (err) {
-        console.error(err);
-        state.shiftImport = { failed: true, headline: 'Could not read "' + file.name + '": ' + err.message, warnings: [] };
-        render();
-      }
-    };
-    reader.onerror = function () { alert('Failed to read "' + file.name + '".'); };
-    reader.readAsArrayBuffer(file);
+     Hours supplied by hand outlive the import that had none: the Key is
+     re-read every time, an override is a decision about a gap in it, and
+     re-uploading must not silently undo it. The server writes the tags
+     without knowing those overrides, so any tag an override covers is put
+     back to the overridden hours. */
+  function syncWorkbookKey(sheets) {
+    var keySheet = (sheets || []).filter(function (x) { return ShiftKey.KEY_SHEET.test(x.name); })[0];
+    var key = keySheet ? ShiftKey.parseShiftKey(keySheet.aoa) : null;
+    if (!key) return Promise.resolve({ keyRows: 0, hoursKept: 0 });
+    var target = workbookMarket(), tag = ShiftKey.workbookMarketTag(target);
+    var overrides = ShiftKey.overrideIndex(state.stores.shiftKey);
+    var keyRecords = ShiftKey.toKeyRecords(key).map(function (r) {
+      var manual = ShiftKey.overrideFor(overrides, r.building, r.shift, r.accountNum);
+      if (!manual) return r;
+      var prior = (state.stores.shiftKey || []).filter(function (x) { return x.id === r.id; })[0] || {};
+      return Object.assign({}, r, { hoursOverride: manual,
+        hoursSetBy: prior.hoursSetBy || '', hoursSetAt: prior.hoursSetAt || '' });
+    }).map(function (r) { return tag ? Object.assign({}, r, { workbookMarket: tag }) : r; });
+    // The whole collection is replaced, so another market's Key rows are carried over untouched.
+    var kept = (state.stores.shiftKey || []).filter(function (r) {
+      return !!r && !ShiftKey.sameWorkbookMarket(r, target);
+    });
+    var allKeys = keyRecords.concat(kept);
+    var hoursKept = 0;
+    var shifts = (state.stores.shifts || []).map(function (r) {
+      if (!r || r.source !== 'PLX workbook' || !ShiftKey.sameWorkbookMarket(r, target)) return r;
+      var acct = ShiftKey.resolveAccount(r.building, ShiftKey.accountNumOf(r.dept));
+      var manual = ShiftKey.overrideFor(overrides, r.building, r.shift, acct);
+      if (!manual || manual === r.hours) return r;
+      hoursKept++;
+      return Object.assign({}, r, { hours: manual });
+    });
+    return SuiteData.replaceCollection('shiftKey', allKeys).then(function () {
+      state.stores.shiftKey = allKeys;
+      state.shiftKey = key;
+      if (!hoursKept) return null;
+      return SuiteData.replaceCollection('shifts', shifts).then(function () { state.stores.shifts = shifts; });
+    }).then(function () {
+      return { keyRows: keyRecords.length, hoursKept: hoursKept };
+    });
   }
 
   // Setting or correcting one person's shift, for new starters and fixes.
@@ -1441,7 +1428,7 @@
       '<th>Standing</th>' +
       '<th></th></tr></thead><tbody>' +
       (rows.length ? rows.map(function (p) {
-        return '<tr><td><div class="name">' + esc(p.name || 'Unknown') + '</div>' +
+        return '<tr><td><div class="name">' + esc(displayName(p.name) || 'Unknown') + '</div>' +
           '<div class="sub">' + esc(p.badge) + (p.dup ? ' · <b class="dup-flag">DUP</b>' : '') + '</div></td>' +
           '<td>' + (p.empNumber ? '<b>' + esc(p.empNumber) + '</b>' : '<span class="warn-text">—</span>') + '</td>' +
           '<td>' + (p.location
@@ -1564,9 +1551,8 @@
     var p = profile(state.profileBadge);
     if (!p) return '<section class="suite-panel"><div class="workflow-empty">That associate is not on the current roster. ' +
       '<button class="suite-btn" data-return-roster>Back to roster</button></div></section>';
-    var m = p.performance;
     return '<div class="profile-head"><div class="profile-avatar">' + esc(p.initials) + '</div>' +
-      '<div class="profile-id"><h2>' + esc(p.name || 'Unknown') + '</h2>' +
+      '<div class="profile-id"><h2>' + esc(displayName(p.name) || 'Unknown') + '</h2>' +
       '<p>' + idLine(p) + ' · ' + esc(p.market) +
       (p.locationLabel ? ' · ' + esc(p.locationLabel) : '') +
       (p.shift ? ' · ' + esc(p.shift) + ' shift' : '') + '</p>' +
@@ -1582,7 +1568,6 @@
 
       policyNotice() + '<div class="metric-strip">' +
       metric('Attendance points', p.points, policyVerified() ? p.standing : 'Points (policy not confirmed)', p.points >= 5 ? 'orange' : 'green') +
-      metric('Performance score', p.score == null ? '—' : p.score, m ? 'Period ' + (m.period || 'current') : 'No performance record') +
       metric('Time-off requests', p.timeOff.length,
         p.timeOff.filter(function (t) { return TimeOffCore.needsAction(t.status); }).length + ' awaiting action') +
       (p.transitionAssociate ? metric('Transition PTO', p.transitionPtoBalance.toFixed(2) + ' hrs',
@@ -1600,15 +1585,9 @@
             '<td>' + ptoPoints(a) + '</td><td class="detail-cell">' + esc(a.notes || '') + '</td></tr>';
         }).join('') + '</tbody></table></div>'
         : empty('No occurrences logged', 'Occurrences arrive with the PLX workbook.')) + '</section>' +
-
-      '<section class="suite-panel"><div class="suite-panel-head"><h2>Performance</h2></div>' +
-      (m ? '<div class="perf-grid">' +
-        perfStat('Quality', m.quality) + perfStat('Productivity', m.productivity) + perfStat('Safety', m.safety) +
-        perfStat('Units', m.units, true) + perfStat('Hours', m.hours, true) +
-        '</div><p class="perf-note"><b>Composite formula:</b> equal average of the available Quality, Productivity, and Safety percentages. ' +
-        'The displayed score uses period ' + esc(m.period || 'current') + '.</p>' +
-        (m.notes ? '<p class="perf-note">' + esc(m.notes) + '</p>' : '')
-        : empty('No performance record', 'Performance metrics load from the site scorecard report.')) + '</section>' +
+      /* There was a Performance panel here. Nothing feeds it -- no scorecard
+         report has ever been loaded -- so it only ever said "No performance
+         record", on every profile. */
 
       '</div><div class="suite-stack">' +
       '<section class="suite-panel"><div class="suite-panel-head"><h2>Time off</h2>' +
@@ -1645,10 +1624,17 @@
     var doc = att.documented;
 
     var body;
+    /* The weekly WFM schedule upload is gone; the shift key is the schedule now.
+       So the person's shift is the answer, and with none on file the page says
+       where one comes from instead of pointing at an upload that no longer
+       exists. */
     if (!mine && !att.checks) {
-      body = empty('No weekly schedule uploaded',
-        week ? 'This associate is not on the stored weekly schedule.'
-             : 'Their shift tag above comes from the PLX workbook; upload one in On-Premise.');
+      body = p.shift
+        ? '<p class="perf-note">Works <b>' + esc(p.shift) + '</b> shift' +
+          (p.shiftHours ? ', ' + esc(p.shiftHours) : '') +
+          (p.shiftBuilding ? ' at building ' + esc(p.shiftBuilding) : '') +
+          '. No on-premise check has covered them today.</p>'
+        : empty('No shift on file', 'It comes from the workbook upload on On-Premise.');
     } else {
       var dates = mine ? Object.keys(mine.shifts).sort() : [];
       body = (mine ? '<div class="sched-week">' + dates.map(function (d) {
@@ -1693,11 +1679,6 @@
         : '');
   }
 
-  function perfStat(label, value, plain) {
-    var has = value != null && isFinite(Number(value));
-    return '<div class="perf-stat"><span>' + esc(label) + '</span><b>' +
-      (has ? esc(value) + (plain ? '' : '%') : '—') + '</b></div>';
-  }
   function detail(label, value) {
     if (value == null || value === '') return '';
     return '<dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd>';
@@ -1865,24 +1846,27 @@
        because it is keyed by badge and a row only has one once the roster join
        above has run. */
     ScheduleCore.applyTimeOff(res,
-      TimeOffCore.excusedIndex(state.stores.timeOff, SuiteData.normBadge),
+      TimeOffCore.excusedIndex((state.stores.timeOff || []).filter(function (r) { return !isAttendanceReport(r); }),
+        SuiteData.normBadge),
       ScheduleCore.isoDate(coverageAsOf()), TimeOffCore.excusedOn);
     return res;
   }
 
-  function covDrop(kind, step, title, desc, fileName, meta) {
+  /* One upload button and one plain line saying what is loaded. The page used
+     to show two numbered "source" cards with a paragraph each; what a manager
+     needs is the button for today's report, and -- less often -- the one for
+     the workbook. */
+  function covUpload(kind, label, primary, status, accept) {
     var busy = kind === 'workbook' && state.plx.busy;
     var progress = kind === 'workbook' && state.plx.note
-      ? '<div class="source-progress ' + (/failed|could not/i.test(state.plx.note) ? 'error' : '') + '" role="status">' +
+      ? '<div class="source-progress ' + (/failed|could not|not uploaded/i.test(state.plx.note) ? 'error' : '') + '" role="status">' +
         esc(state.plx.note) + '</div>' : '';
-    return '<section class="suite-panel source-panel"><div class="source-step">' + step + '</div>' +
-      '<h3>' + esc(title) + '</h3><p>' + esc(desc) + '</p>' +
-      (fileName ? '<div class="cov-file"><strong>' + esc(fileName) + '</strong><span>' + esc(meta) + '</span></div>' : '') +
-      (mayImport() ? '<label class="suite-btn ' + (fileName ? '' : 'primary') + ' cov-pick' + (busy ? ' disabled' : '') + '">' +
-      (busy ? 'Working…' : fileName ? 'Replace file' : 'Choose file') +
-      '<input type="file" accept=".xlsx,.xls,.csv" data-cov="' + kind + '" aria-label="' + esc(title) + ' file"' +
-      (busy ? ' disabled' : '') + '></label>' :
-      '<p class="source-readonly">Your role can view this source but cannot replace it.</p>') + progress + '</section>';
+    return '<div class="cov-upload cov-upload-' + kind + '">' +
+      (mayImport() ? '<label class="suite-btn ' + (primary ? 'primary ' : '') + 'cov-pick' + (busy ? ' disabled' : '') + '">' +
+        esc(busy ? 'Working…' : label) +
+        '<input type="file" accept="' + accept + '" data-cov="' + kind + '" aria-label="' + esc(label) + '"' +
+        (busy ? ' disabled' : '') + '></label>' : '') +
+      '<span class="cov-upload-status">' + status + '</span>' + progress + '</div>';
   }
 
   function covSaveNote() {
@@ -1899,12 +1883,6 @@
     if (c.savedAt) return '<div class="cov-saved">Saved and shared at ' + esc(c.savedAt) + '</div>';
     return '';
   }
-  function plxMeta() {
-    var sync = state.plx.sync;
-    if (!sync || !sync.syncedAt) return '';
-    return String(sync.shiftTags || 0) + ' shift tags · ' + String(sync.openOrders || 0) +
-      ' open orders · ' + ageLabel(sync.syncedAt);
-  }
 
   /* A market-scoped account cannot store a site-wide On Premise export: the
      report names the whole floor, and the rule is that you may not write what
@@ -1920,45 +1898,52 @@
       'check you can review and document \u2014 no upload needed.</p>';
   }
   function covSources() {
-    var c = state.coverage;
-    var presMeta = '';
+    var c = state.coverage, sync = state.plx.sync;
+    var presStatus = 'No report loaded yet.';
     if (c.presence) {
       var on = c.presence.people.filter(function (p) { return p.present; }).length;
       // The filtered export lists only who is on premise, so its count of
       // associates IS the count on premise; saying both would read as a total.
-      presMeta = c.presence.presentOnly
-        ? on + ' on premise · ' + (c.presence.sites || []).join(', ') + ' · anyone scheduled and not listed counts as not clocked in'
-        : c.presence.people.length + ' associates · ' + on + ' on premise';
+      presStatus = '<b>' + esc(c.presenceFile) + '</b> · ' + (c.presence.presentOnly
+        ? esc(on + ' on premise · ' + (c.presence.sites || []).join(', '))
+        : esc(c.presence.people.length + ' associates · ' + on + ' on premise'));
     }
-    return '<div class="cov-sources">' +
-      covDrop('workbook', 1, workbookLabel(),
-        (workbookMarket() ? workbookMarket() + '\'s copy of the GEODIS spreadsheet, the same shape as the PLX workbook. ' +
-          'It only ever updates ' + workbookMarket() + '; Chicago\'s workbook is untouched. '
-          : 'The GEODIS spreadsheet. ') + 'Refreshes the roster, shift tags, open orders and attendance ' +
-        'points in one pass. Upload it whenever you run attendance.',
-        state.plx.sync && state.plx.sync.fileName, plxMeta()) +
-      covDrop('presence', 2, 'On premise now',
-        'The "On Premise - Simple" export (.csv), either the full one or the one filtered to On Premises = Yes. ' +
-        'Drop a fresh one any time to re-check the floor.',
-        c.presenceFile, presMeta) +
-      '</div>' + covScopeNote();
+    /* The one place the workbook is uploaded. It does all of it in one pass:
+       attendance points, open orders, shift tags and the Geodis Key. */
+    var bookStatus = sync && sync.syncedAt
+      ? 'Last uploaded ' + esc(formatDate(sync.syncedAt)) + ' (' + esc(ageLabel(sync.syncedAt)) + ')' +
+        (sync.fileName ? ' · ' + esc(sync.fileName) : '')
+      : '<span class="warn-text">Not uploaded yet — the schedule comes from it.</span>';
+    return '<section class="suite-panel cov-sources">' +
+      covUpload('presence', 'Upload today’s On Premise report', true, presStatus, '.csv,.xlsx,.xls') +
+      covUpload('workbook', 'Upload the ' + workbookLabel(), !(sync && sync.syncedAt),
+        bookStatus + '<span class="sub">Updates attendance points, open orders and shifts in one go' +
+        (workbookMarket() ? ' — ' + esc(workbookMarket()) + ' only; Chicago’s workbook is untouched' : '') +
+        '.</span>', '.xlsx,.xls') +
+      (mayImport() ? '' : '<p class="source-readonly">Your role can view these reports but cannot upload them.</p>') +
+      covScopeNote() + '</section>';
   }
 
-  // The on-premise rows carry no timestamp of their own; the export time in the
-  // file name is the report's as-of, and everything downstream depends on it, so it
-  // is shown and editable rather than assumed.
+  /* The capture time and the grace period are right almost every time -- the
+     capture time comes from the export's file name -- so they sit under
+     Advanced rather than in front of every manager on every check. */
   function covControls(res) {
     var c = state.coverage;
-    return '<section class="suite-panel"><div class="filter-row cov-controls">' +
+    var overridden = c.capturedAt && Math.abs(coverageAsOf() - c.capturedAt) > 60000;
+    // Kept open while anything in it differs from the default, so a change made
+    // there is never hidden by the re-render it causes.
+    var open = overridden || c.grace !== ScheduleCore.GRACE_MINUTES;
+    return '<details class="suite-panel cov-advanced"' + (open ? ' open' : '') + '><summary>Advanced</summary>' +
+      '<div class="filter-row cov-controls">' +
       '<label class="cov-ctl"><span>Evaluate schedule at</span>' +
       '<input class="suite-input" type="datetime-local" id="cov-asof" value="' + esc(dtValue(coverageAsOf())) + '"></label>' +
       '<button class="suite-btn" data-cov-now="1">Now</button>' +
       '<label class="cov-ctl"><span>Grace after start</span>' +
       '<input class="suite-input cov-num" type="number" min="0" max="120" step="5" id="cov-grace" value="' + esc(c.grace) + '"> min</label>' +
       '<span class="cov-asof-note">Report captured ' + esc(c.capturedAt ? c.capturedAt.toLocaleString() : 'not confirmed') +
-      (c.capturedAt && Math.abs(coverageAsOf() - c.capturedAt) > 60000 ? ' · evaluation override active' : '') + '</span>' +
+      (overridden ? ' · evaluation override active' : '') + '</span>' +
       '<button class="suite-btn danger" data-cov-clear="1">Clear current upload</button>' +
-      '</div></section>';
+      '</div></details>';
   }
 
   /* Somebody on the clock that nothing scheduled. Named on the row rather than
@@ -2235,18 +2220,20 @@
        who had not turned up and excluded people standing in the building on
        voluntary OT -- the opposite of the question being asked on a floor walk.
        "On the clock now" stays the stricter question, presence and nothing
-       else, so the two still differ by whoever is expected but not here. */
-    var opts = [['exceptions', 'Exceptions only'], ['onclock', 'On the clock now'],
-        ['onshift', 'On shift now'], ['all', 'Everyone']]
-      .concat(ScheduleCore.STATUS_ORDER.map(function (k) {
-        return [k, ScheduleCore.STATUS[k].label + ' (' + res.summary.byStatus[k] + ')'];
-      }));
+       else, so the two still differ by whoever is expected but not here.
+
+       There used to be a fifteen-option status dropdown here as well. The
+       tiles above already filter by status, so all that is left is the
+       two views nothing else offers: the exceptions, and everyone. */
+    var chip = function (value, label) {
+      return '<button type="button" class="suite-btn' + (live === value ? ' primary' : '') +
+        '" data-cov-preset="' + value + '" aria-pressed="' + (live === value ? 'true' : 'false') + '">' +
+        esc(label) + '</button>';
+    };
     return '<div class="filter-row">' +
       '<input class="suite-input" id="suite-search" value="' + esc(state.query) +
       '" placeholder="Search by EID, name, badge, timeclock id, or supervisor…">' +
-      '<select class="suite-select" id="cov-status">' + opts.map(function (o) {
-        return '<option value="' + o[0] + '" ' + (live === o[0] ? 'selected' : '') + '>' + esc(o[1]) + '</option>';
-      }).join('') + '</select>' +
+      chip('exceptions', 'Exceptions') + chip('onclock', 'On the clock now') + chip('all', 'Everyone') +
       '<select class="suite-select" id="cov-loc"><option value="all">All locations</option>' +
       Object.keys(locs).sort().map(function (l) {
         return '<option value="' + esc(l) + '" ' + (c.location === l ? 'selected' : '') + '>' + esc(l) + ' (' + locs[l] + ')</option>';
@@ -2353,8 +2340,7 @@
       return '<div class="cov-doc">' +
         '<span class="cov-status">' + esc(doc.disposition || 'Documented') + '</span>' +
         (doc.reason ? '<div class="sub">' + esc(doc.reason) + '</div>' : '') +
-        (occ ? '<span class="cov-occ">' + esc(occ.type) + ' · ' + esc(occ.points) + ' pt' +
-          (occ.points === 1 ? '' : 's') + ' on the workbook</span>' : '') +
+        occurrenceNote(occ, key, name, badge) +
         (occ === null ? '<span class="cov-excused">Excused · no points</span>' : '') +
         '</div>';
     }
@@ -2371,9 +2357,7 @@
       /* What this day is worth, said rather than written. The occurrence itself
          belongs on the PLX workbook: logging it here would put a point balance
          in the tool that the sheet the site runs on never hears about. */
-      (occ ? '<span class="cov-occ" title="Log this on the attendance tab of the PLX workbook.">' +
-        esc(occ.type) + ' · ' + esc(occ.points) + ' pt' + (occ.points === 1 ? '' : 's') +
-        ' on the workbook</span>' : '') +
+      occurrenceNote(occ, key, name, badge) +
       (occ === null ? '<span class="cov-excused">Excused · no points</span>' : '') +
       '<span class="save-feedback" role="status">' + (feedback === 'saving' ? 'Saving…' : feedback === 'error' ? 'Not saved' :
         doc && doc.updatedAt ? 'Saved ' + esc(shortWhen(doc.updatedAt)) + (doc.updatedBy ? ' by ' + esc(doc.updatedBy) : '') : '') + '</span>' +
@@ -2382,6 +2366,32 @@
   function documentedFor(key) {
     var src = state.coverage.reviewDate ? state.coverage.reviewDay : state.coverage.storedDay;
     return ((src && src.documented) || {})[key] || null;
+  }
+  /* "3 pts on the workbook" used to be where this stopped, and the manager was
+     left to remember to go and log it. Recording an absence that costs points
+     now raises the task to log it (see taskFromDisposition), so the row says
+     that, and the task closes itself once the workbook shows the occurrence. */
+  function occurrenceNote(occ, key, name, badge) {
+    if (!occ) return '';
+    var pts = esc(occ.points) + ' pt' + (occ.points === 1 ? '' : 's');
+    if (!(occ.points > 0)) return '<span class="cov-occ">' + esc(occ.type) + ' · no points</span>';
+    var task = attendanceTaskFor(key, state.coverage.reviewDate || ScheduleCore.isoDate(coverageAsOf()));
+    var p = badge ? profile(badge) : null;
+    var who = displayName((p && p.name) || name) || 'this associate';
+    if (task && !TasksCore.isOpen(task) && TasksCore.pipeline.statusMeta(task.status).key === 'Complete') {
+      return '<span class="cov-occ">' + esc(occ.type) + ' · ' + pts + ' · on the workbook</span>';
+    }
+    if (task && TasksCore.isOpen(task)) {
+      return '<span class="cov-occ">' + esc(occ.type) + ' · ' + pts + ' · ' +
+        '<a href="' + routeHref('tasks') + '" data-nav="tasks">task added</a> to put it on the workbook for ' + esc(who) + '</span>';
+    }
+    return '<span class="cov-occ" title="Log this on the attendance tab of the PLX workbook.">' +
+      esc(occ.type) + ' · ' + pts + ' for the workbook</span>';
+  }
+  function attendanceTaskFor(key, date) {
+    var id = TasksCore.idFor('attendance', key + ':' + date);
+    var hit = (state.stores.tasks || []).filter(function (t) { return t && t.id === id; })[0];
+    return hit ? TasksCore.normalize(hit) : null;
   }
 
   /* ---------- export for the GEODIS headcount spreadsheet ----------
@@ -2679,11 +2689,7 @@
 
   function coverageView() {
     var c = state.coverage;
-    var head = hero('On-Premise', 'The weekly schedule crossed with the on-premise snapshot. Both are saved to Firebase, so absences stay documented.') +
-      sourceDisclosure('Data sources',
-        (state.plx.sync && state.plx.sync.syncedAt ? 'PLX workbook loaded' : 'PLX workbook needed') + ' · ' +
-        (c.presenceFile ? 'On-premise export loaded' : 'On-premise export needed'),
-        covSources(), !(state.plx.sync && state.plx.sync.syncedAt && c.presenceFile)) + covSaveNote();
+    var head = covSources() + covSaveNote();
     /* Reviewing comes first: the point of it is reading a pull SOMEONE ELSE
        uploaded, so it must not require having loaded the reports yourself. */
     var reviewing = reviewedCheck();
@@ -2701,7 +2707,7 @@
       var need = !sched && !c.presence ? 'the PLX workbook and the on-premise export'
         : !sched ? 'the PLX workbook, which carries the schedule' : 'the on-premise export';
       return head + covReviewPicker() + '<section class="suite-panel"><div class="workflow-empty">' +
-        'Load ' + esc(need) + ' above to see who is scheduled right now and who is actually on premise' +
+        'Upload ' + esc(need) + ' above to see who is scheduled right now and who is actually on premise' +
         (state.coverage.dates.length ? ', or open a stored check above.' : '.') +
         '</div></section>';
     }
@@ -2709,12 +2715,12 @@
     // Nothing below the sources means anything if the reports do not pair up.
     if (res.mismatch) return head + covReviewPicker() + covMismatch(res);
     var rows = covFilter(res.rows);
-    return head + covReviewPicker() + covControls(res) + covMetrics(res.summary) +
-      scheduleSourceNote(res) + unlinkedBanner(res) + covWarnings(res) + covExport(res) +
+    return head + covReviewPicker() + covMetrics(res.summary) +
+      scheduleSourceNote(res) + unlinkedBanner(res) + covWarnings(res) +
       '<section class="suite-panel">' + covFilters(res) +
       (rows.length ? covTable(rows, res.rows.length)
         : covLiveEmpty(res)) +
-      '</section>';
+      '</section>' + covExport(res) + covControls(res);
   }
 
   /* The workbook cannot be fetched: it lives in another Microsoft tenant, which
@@ -2738,7 +2744,8 @@
     render();
     var reader = new FileReader();
     reader.onload = function (e) {
-      var bytes = new Uint8Array(e.target.result), chunk = 0x8000, parts = [];
+      var buffer = e.target.result;
+      var bytes = new Uint8Array(buffer), chunk = 0x8000, parts = [];
       // Chunked, because a 500KB workbook overflows the argument list if the
       // whole array is spread into fromCharCode at once.
       for (var i = 0; i < bytes.length; i += chunk) {
@@ -2764,6 +2771,26 @@
            brought are what a held on-premise pull was waiting for, and the note
            holding it says to import the workbook -- here -- to file it. */
         applyStores(stores);
+        /* The Geodis Key, from the same file -- the part the server does not
+           keep. Its own failure is reported, not fatal: everything else in
+           the workbook has already landed. */
+        var sheets;
+        try {
+          var wb = XLSX.read(buffer, { type: 'array' });
+          sheets = wb.SheetNames.map(function (n) {
+            return { name: n, aoa: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }) };
+          });
+        } catch (err) {
+          state.plx.note += ' · the Geodis Key could not be read: ' + err.message;
+          return null;
+        }
+        return syncWorkbookKey(sheets).then(function (k) {
+          if (k.keyRows) state.plx.note += ' · ' + k.keyRows + ' shifts from the Geodis Key';
+          if (k.hoursKept) state.plx.note += ' · hours set by hand kept on ' + k.hoursKept + ' shift tags';
+          rebuild();
+        }).catch(function (err) {
+          state.plx.note += ' · the Geodis Key could not be saved: ' + err.message;
+        });
       }).catch(function (err) {
         state.plx.note = 'Upload failed: ' + err.message;
       }).then(function () {
@@ -2975,7 +3002,7 @@
         changes.map(function (change) {
           var review = reviews[PayrollCore.changeKey(change)] || {};
           return [change.weekEnding || state.payroll.week, change.name || '', change.badge || '', change.location || '',
-            change.kind || '', change.from, change.to, change.delta, change.at || '', change.afterClose ? 'Yes' : 'No',
+            change.kind || '', change.from, change.to, change.delta, change.at || '', isAfterClose(change) ? 'Yes' : 'No',
             review.at ? 'Reviewed' : 'Needs review', review.by || '', review.at || '', review.note || ''];
         }));
       state.shell.announcement = changes.length + ' filtered hour changes exported.';
@@ -3077,6 +3104,40 @@
      surfaces unmatched requests for somebody to connect, and dropping an approved
      day off because the person has left the active roster would lose it. */
   var PTO_TRACKER_SOURCE = 'IL Shared PTO Tracker';
+
+  /* Where a request lives decides where it can be changed. The IL tracker is
+     re-imported over this collection, so a status changed here on one of its
+     requests is overwritten by the next pull -- it is shown, not offered, and
+     the row points at the tracker. Requests that arrived any other way (the
+     PTO form, an old task) live here and are worked here. */
+  function isTrackerRequest(r) { return !!r && r.source === PTO_TRACKER_SOURCE; }
+
+  /* A sick call-in or a left-early report that came in through the PTO form is
+     an attendance occurrence, not time off. form-intake.js files new ones
+     under these types; older ones filed as PTO are recognised from what was
+     typed. Either way they are never an excuse for the day's points. Keep in
+     step with ATTENDANCE_TYPES in form-intake.js. */
+  var ATTENDANCE_REPORT_TYPES = ['Left early', 'Called in sick'];
+  var LEFT_EARLY_TEXT = /\b(left|leave|leaving|went home|sent home)\b[^.]{0,20}\bearly\b|\bwent home\b|\bsent home\b|me fui temprano|sal[ií] temprano/i;
+  function isAttendanceReport(r) {
+    if (!r) return false;
+    if (ATTENDANCE_REPORT_TYPES.indexOf(r.type) !== -1) return true;
+    return /^Form\b/.test(String(r.source || '')) && LEFT_EARLY_TEXT.test(String(r.notes || ''));
+  }
+  function attendanceReportType(r) {
+    return ATTENDANCE_REPORT_TYPES.indexOf(r.type) !== -1 ? r.type : 'Left early';
+  }
+
+  /* A date nobody could mean: before 2020, or more than a year out. A typo in
+     a year ("12/23/36") otherwise sits in the list as a request for 2036. */
+  function implausibleDate(iso) {
+    var v = String(iso || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    var limit = new Date(); limit.setFullYear(limit.getFullYear() + 1);
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    var max = limit.getFullYear() + '-' + p(limit.getMonth() + 1) + '-' + p(limit.getDate());
+    return v < '2020-01-01' || v > max;
+  }
 
   function ptoTrackerLink() {
     var rows = state.stores.appConfig || state.admin.appConfig || [];
@@ -3318,6 +3379,9 @@
         (orphansHidden ? ' <b>' + orphansHidden + '</b> of them completed — tick "Show completed" to reach ' +
           (orphansHidden === 1 ? 'it' : 'them') + '.' : '') + '</div>' : '') +
       '<section class="suite-panel">' +
+      '<p class="perf-note timeoff-where">Requests from the <b>IL PTO tracker</b> are changed in the tracker — ' +
+      'the next import would overwrite a change made here, so their status is shown, not offered. ' +
+      'Requests from the PTO form are worked here.</p>' +
       '<div class="filter-row timeoff-filter-row"><label class="filter-control filter-search"><span>Search</span>' +
       '<input class="suite-input" id="suite-search" value="' + esc(state.query) +
       '" placeholder="EID, name, badge, type, or status…"></label>' +
@@ -3337,21 +3401,35 @@
         '<th>Associate</th><th>Type</th><th>Dates</th><th>Hours</th><th>Status</th><th>Attendance tie-in</th><th></th></tr></thead><tbody>' +
         rows.map(function (t) {
           var p = profile(t.badge);
+          var report = isAttendanceReport(t);
+          var badDates = implausibleDate(t.start) || implausibleDate(t.end);
           return '<tr id="record-' + esc(t.id) + '" tabindex="-1" class="' +
             (p ? '' : 'cov-row warn ') + (state.highlightId === t.id ? 'record-highlight' : '') + '"><td>' +
-            (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(p.name) + '</div><div class="sub">' + esc(p.badge) + '</div>'
-               : '<div class="name">' + esc(t.name || 'Badge ' + t.badge) + '</div>' +
+            (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(displayName(p.name)) + '</div><div class="sub">' + esc(p.badge) + '</div>'
+               : '<div class="name">' + esc(displayName(t.name) || (t.badge ? 'Badge ' + t.badge : 'Unmatched request')) + '</div>' +
                  '<div class="sub warn-text">Not matched to a profile</div>') +
             (t.source ? '<div class="sub">' + esc(t.source) + '</div>' : '') + '</td>' +
-            '<td><span class="row-type ' + (t.type === 'VTO' ? 'vto' : t.type === 'Sick' ? 'sick' : '') + '">' + esc(t.type) + '</span></td>' +
-            '<td>' + esc(formatDate(t.start)) + (t.end && t.end !== t.start ? ' → ' + esc(formatDate(t.end)) : '') + '</td>' +
+            '<td><span class="row-type ' + (t.type === 'VTO' ? 'vto' : t.type === 'Sick' ? 'sick' : '') + '">' +
+            esc(report ? attendanceReportType(t) : t.type) + '</span>' +
+            (report ? '<div class="sub warn-text">Attendance, not time off — log it on the workbook</div>' : '') + '</td>' +
+            '<td>' + esc(formatDate(t.start)) + (t.end && t.end !== t.start ? ' → ' + esc(formatDate(t.end)) : '') +
+            (badDates ? '<div class="sub warn-text">That date cannot be right — check it with the associate' +
+              (isTrackerRequest(t) ? ' and fix it in the IL tracker' : '') + '.</div>' : '') + '</td>' +
             '<td>' + esc(t.hours || 0) + (Number(t.transitionHours) > 0 ? '<div class="sub">' +
               esc(t.transitionHours) + ' transition · ' + esc(t.accrualHours || 0) + ' accrual</div>' : '') + '</td>' +
-            '<td>' + statusSelect(t) + '</td>' +
-            '<td>' + tieIn(t) + '</td>' +
+            '<td>' + (isTrackerRequest(t)
+              ? readOnlyStatus(TimeOffCore.statusMeta(t.status), TimeOffCore.lastChange(t), changeTitle(t)) +
+                '<div class="sub">' + extLink(ptoTrackerLink(), 'Change it in the IL tracker', 'tracker-link') + '</div>'
+              : statusSelect(t)) + '</td>' +
+            '<td>' + (report ? 'Points still apply' : tieIn(t)) + '</td>' +
             '<td>' + (mayEdit()
               ? (p ? '' : '<button class="suite-btn" data-connect="' + esc(t.id) + '">Connect…</button> ') +
-                '<button class="suite-btn danger" data-del="timeoff|' + esc(t.id) + '" title="Imported rows may return on the next tracker sync">Remove local copy</button>'
+                /* Removing a request is rare and not undoable, so it sits in a
+                   small menu rather than as a red button on every row. */
+                '<details class="row-menu"><summary aria-label="More actions for this request">&hellip;</summary>' +
+                '<div class="row-menu-list"><button class="suite-btn tiny" data-del="timeoff|' + esc(t.id) + '"' +
+                (isTrackerRequest(t) ? ' title="Hidden here; the tracker itself is not changed"' : '') +
+                '>Remove from this tool</button></div></details>'
               : '<span class="sub">&mdash;</span>') + '</td></tr>';
         }).join('') + '</tbody></table></div>' + rowCap(rows.length, shown.length)
         : empty(completed && !showCompleted ? 'Nothing outstanding' : 'No time-off requests',
@@ -3520,27 +3598,61 @@
       return t.kind !== 'pto';
     });
   }
+  /* Who a derived task is about, in words. "Time off · unknown" is what a
+     request with neither a name nor a badge used to read as. */
+  function recordWho(r) {
+    var p = r.badge ? profile(r.badge) : null;
+    return displayName((p && p.name) || r.name) || (r.badge ? 'Badge ' + r.badge : 'Unmatched request');
+  }
+  function whenOf(r) {
+    return r.start ? ' · ' + r.start + (r.end && r.end !== r.start ? ' to ' + r.end : '') : '';
+  }
+  /* A pending request whose days are already over cannot be approved in time
+     for anything: it needs closing out, not chasing. Left as ordinary work
+     they sat at "760h overdue" at the top of the queue and drowned it. They
+     never turn urgent, carry Low priority, and are folded into one row. */
+  var NEVER_URGENT_HOURS = 1e9;
+  var PAST_LABEL = 'Past — close it out';
+  function isPastRequest(r) {
+    var end = String(r.end || r.start || '').slice(0, 10);
+    return !!end && end < today();
+  }
   function derivedTasks() {
-    return TasksCore.fromRecords((state.stores.timeOff || []).filter(function (r) {
+    var timeOff = (state.stores.timeOff || []).filter(function (r) {
       // This was already a task before being recovered into its owning panel;
       // projecting it back would recreate the exact duplicate we removed.
       return r.source !== 'Legacy PTO task';
-    }), {
+    });
+    var requests = timeOff.filter(function (r) { return !isAttendanceReport(r); });
+    var reports = timeOff.filter(isAttendanceReport);
+    return TasksCore.fromRecords(requests, {
       kind: 'pto', sourceKind: 'timeoff', source: 'Time Off',
       needsAction: TimeOffCore.needsAction,
+      titleOf: function (r) { return (r.type || 'Time off') + ' · ' + recordWho(r) + whenOf(r); },
+      detailOf: function (r) { return r.notes || ''; },
+      statusLabelOf: function (r) { return TimeOffCore.statusMeta(r.status).label; }
+    }).map(function (t) {
+      var r = requests.filter(function (x) { return x.id === t.sourceId; })[0];
+      if (!r || !isPastRequest(r)) return t;
+      return Object.assign(t, { past: true, priority: 'Low', urgentAfterHours: NEVER_URGENT_HOURS,
+        statusLabel: PAST_LABEL, pastEnd: String(r.end || r.start || '').slice(0, 10) });
+    }).concat(TasksCore.fromRecords(reports, {
+      /* A sick call-in or left-early report is attendance: the job is putting it
+         on the workbook, not approving it. */
+      kind: 'attendance', sourceKind: 'timeoff', source: 'PTO form',
+      needsAction: TimeOffCore.needsAction,
       titleOf: function (r) {
-        return (r.type || 'Time off') + ' · ' + (r.name || r.badge || 'unknown') +
-          (r.start ? ' · ' + r.start + (r.end && r.end !== r.start ? ' to ' + r.end : '') : '');
+        return attendanceReportType(r) + ' · ' + recordWho(r) + whenOf(r) + ' — log it on the workbook';
       },
       detailOf: function (r) { return r.notes || ''; },
       statusLabelOf: function (r) { return TimeOffCore.statusMeta(r.status).label; }
-    }).concat(TasksCore.fromRecords(state.stores.discrepancies || [], {
+    })).concat(TasksCore.fromRecords(state.stores.discrepancies || [], {
       kind: 'payroll', sourceKind: 'discrepancies', source: 'Payroll',
       // Four hours, per the payroll rule -- not the 48 everything else gets.
       hours: TasksCore.kindMeta('payroll').hours,
       needsAction: PayrollCore.pipeline.needsAction,
       titleOf: function (r) {
-        return 'Payroll · ' + (r.name || r.badge || 'unknown') +
+        return 'Payroll · ' + recordWho(r) +
           (r.weekEnding ? ' · week ending ' + r.weekEnding : '');
       },
       detailOf: function (r) { return r.details || ''; },
@@ -3583,16 +3695,39 @@
   function invalidateTasks() { taskCache = null; }
   function allTasks() {
     if (taskCache) return taskCache;
-    taskCache = storedTasks().concat(derivedTasks()).filter(function (t) {
+    taskCache = groupPastRequests(storedTasks().concat(derivedTasks()).filter(function (t) {
       // The same rule the owning panels use, so a task and the record it was
       // derived from can never disagree about whether they are in this market.
       return recordInMarket(t);
-    });
+    }));
     return taskCache;
+  }
+  /* Past requests, shown once. One is left as itself, so Open lands on it; two
+     or more become a single row that opens Time Off on exactly those. Grouped
+     after the market filter, so the count is this market's. */
+  var PAST_GROUP_ID = 'TK:timeoff-past';
+  function groupPastRequests(tasks) {
+    var past = tasks.filter(function (t) { return t.past && TasksCore.isOpen(t); });
+    if (past.length < 2) return tasks;
+    var oldest = past.slice().sort(function (a, b) {
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    })[0];
+    var group = {
+      id: PAST_GROUP_ID, kind: 'pto', derived: true, past: true, pastGroup: true,
+      title: 'Close out ' + past.length + ' time-off requests whose dates have passed',
+      detail: past.map(function (t) { return t.title.replace(/^[^·]*· /, ''); }).join('; '),
+      badge: '', name: '', market: '', location: '', assignee: '', due: '',
+      priority: 'Low', status: oldest.status, statusLabel: PAST_LABEL,
+      source: 'Time Off', sourceKind: 'timeoff', sourceId: '',
+      createdAt: oldest.createdAt, updatedAt: oldest.updatedAt,
+      urgentAfterHours: NEVER_URGENT_HOURS, statusHistory: []
+    };
+    return tasks.filter(function (t) { return !(t.past && TasksCore.isOpen(t)); }).concat([group]);
   }
   function openTasks() { return allTasks().filter(TasksCore.isOpen); }
 
   function urgencyChip(t, now) {
+    if (t.past && TasksCore.isOpen(t)) return '<span class="task-age">' + esc(PAST_LABEL) + '</span>';
     var u = TasksCore.urgencyOf(t, now);
     if (u === TasksCore.NONE) return '';
     var label = TasksCore.ageLabel(t, now);
@@ -3702,7 +3837,9 @@
     var every = allTasks();
     var sum = TasksCore.summarize(every, now);
     var tests = taskTests(now);
-    var rows = TasksCore.sort(taskFilter(every, tests, null), now);
+    var sorted = TasksCore.sort(taskFilter(every, tests, null), now);
+    // Requests whose dates have passed are low priority: below everything live.
+    var rows = sorted.filter(function (t) { return !t.past; }).concat(sorted.filter(function (t) { return t.past; }));
 
     return hero('Tasks', 'Everything outstanding, from wherever it was raised. A task stays until somebody marks it complete.') +
       rcLinksOffNote() +
@@ -3753,10 +3890,13 @@
          is shown, not offered: changing it belongs on the page that owns it. */
       '<td>' + (t.derived
         ? '<span class="cov-status">' + esc(t.statusLabel || t.status) + '</span>' +
-          '<div class="sub">on ' + esc(TasksCore.kindMeta(t.kind).panel === 'timeoff' ? 'Time Off' : 'Payroll') + '</div>'
+          '<div class="sub">on ' + esc(t.sourceKind === 'timeoff' ? 'Time Off' : 'Payroll') + '</div>'
         : pipelineSelect(t, TasksCore.pipeline, 'tasks')) + '</td>' +
-      '<td>' + (t.derived
-        ? '<button class="suite-btn" data-open-source="' + esc(kind.panel) + '|' + esc(t.sourceId || '') + '">Open</button>'
+      '<td>' + (t.pastGroup
+        ? '<button class="suite-btn" data-open-past-timeoff>Open on Time Off ›</button>'
+        : t.derived
+        ? '<button class="suite-btn" data-open-source="' + esc(t.sourceKind === 'timeoff' ? 'timeoff' : kind.panel) + '|' +
+          esc(t.sourceId || '') + '">Open</button>'
         : mayEdit()
           ? (mayDirectTasks()
               ? '<button class="suite-btn" data-task-edit="' + esc(t.id) + '">Edit</button> ' : '') +
@@ -3838,34 +3978,53 @@
     };
   }
 
-  /* The status filter spans two vocabularies, and they collide: both pipelines
-     have a "Cancelled". Task statuses are prefixed so one choice can never
-     select rows of the other kind by accident. */
+  /* ONE status list. It used to offer both pipelines' vocabularies in full --
+     fourteen options, "Cancelled" twice, most of them matching nothing. Now it
+     lists the statuses the rows on the page actually have, once each by name:
+     "Cancelled" picks the cancelled rows of either kind. Links saved with the
+     old "task:" prefix still work. */
   var PAYROLL_TASK_STATUS = 'task:';
+  function payrollStatusKey(row) {
+    return row.pipeline.statusMeta(row.rec.status).label;
+  }
+  // The chosen status as a label, whether the route carried a label, a
+  // pipeline key ("Submitted to Payroll") or an old "task:" key.
+  function payrollWantLabel() {
+    var want = String(state.payroll.discrepancyStatus || 'all');
+    if (want === 'all' || want === 'open') return '';
+    if (want.indexOf(PAYROLL_TASK_STATUS) === 0) want = want.slice(PAYROLL_TASK_STATUS.length);
+    [PayrollCore.pipeline, TasksCore.pipeline].forEach(function (pipe) {
+      var meta = pipe.statusMeta(want);
+      if (!meta.unknown && meta.key === want) want = meta.label;
+    });
+    return want.toLowerCase();
+  }
   function payrollStatusFilter(row) {
     var want = state.payroll.discrepancyStatus;
     if (want === 'all') return true;
     if (want === 'open') return row.open;
-    if (want.indexOf(PAYROLL_TASK_STATUS) === 0) {
-      return row.kind === 'task' &&
-        row.pipeline.statusMeta(row.rec.status).key === want.slice(PAYROLL_TASK_STATUS.length);
-    }
-    return row.kind === 'discrepancy' && row.pipeline.statusMeta(row.rec.status).key === want;
+    return payrollStatusKey(row).toLowerCase() === payrollWantLabel();
   }
-  function payrollStatusOptions() {
-    var current = state.payroll.discrepancyStatus;
-    var opt = function (value, label) {
-      return '<option value="' + esc(value) + '"' + (current === value ? ' selected' : '') + '>' +
-        esc(label) + '</option>';
+  // `rows` is the list with every filter BUT status applied, so a count says
+  // how many rows choosing that status would show.
+  function payrollStatusOptions(rows) {
+    var current = state.payroll.discrepancyStatus, wanted = payrollWantLabel();
+    var seen = {}, labels = [];
+    (rows || []).forEach(function (row) {
+      var label = payrollStatusKey(row), k = label.toLowerCase();
+      if (!(k in seen)) { seen[k] = 0; labels.push(label); }
+      seen[k]++;
+    });
+    // A status chosen that no row has any more is still shown as chosen, at
+    // zero, rather than the select claiming "All" over an empty table.
+    if (wanted && !(wanted in seen)) { seen[wanted] = 0; labels.push(wanted.charAt(0).toUpperCase() + wanted.slice(1)); }
+    var opt = function (value, label, on) {
+      return '<option value="' + esc(value) + '"' + (on ? ' selected' : '') + '>' + esc(label) + '</option>';
     };
-    var group = function (label, keys, pipe, prefix) {
-      return '<optgroup label="' + esc(label) + '">' + keys.map(function (k) {
-        return opt(prefix + k, pipe.statusMeta(k).label);
-      }).join('') + '</optgroup>';
-    };
-    return opt('all', 'All statuses') + opt('open', 'Anything still open') +
-      group('From the discrepancy form', PayrollCore.pipeline.STATUS_KEYS, PayrollCore.pipeline, '') +
-      group('Raised by hand', TasksCore.pipeline.STATUS_KEYS, TasksCore.pipeline, PAYROLL_TASK_STATUS);
+    return opt('all', 'All statuses', current === 'all') + opt('open', 'Anything still open', current === 'open') +
+      labels.map(function (l) {
+        return opt(l, l + ' (' + seen[l.toLowerCase()] + ')', l.toLowerCase() === wanted);
+      }).join('');
   }
 
   function payrollDiscrepancies() {
@@ -3891,8 +4050,7 @@
     }).map(function (t) { return payrollRow(t, 'task'); });
 
     var everything = scoped.concat(taskRows);
-    var all = everything.filter(function (row) {
-      if (!payrollStatusFilter(row)) return false;
+    var beforeStatus = everything.filter(function (row) {
       if (state.payroll.discrepancyLocation !== 'all' && row.location !== state.payroll.discrepancyLocation) return false;
       /* "Missing date" is a question about the FORM -- somebody submitted one
          without saying which day. A hand-raised task never carries an issue
@@ -3900,7 +4058,8 @@
          handful of form rows this is meant to surface. */
       if (state.payroll.missingDate && (row.kind !== 'discrepancy' || row.date)) return false;
       return true;
-    }).sort(function (a, b) {
+    });
+    var all = beforeStatus.filter(payrollStatusFilter).sort(function (a, b) {
       return (b.open ? 1 : 0) - (a.open ? 1 : 0) ||
         String(b.date || '').localeCompare(String(a.date || ''));
     });
@@ -3935,7 +4094,7 @@
       '<input class="suite-input" id="suite-search" value="' + esc(state.query) +
       '" placeholder="EID, name, location, detail, or status…"></label>' +
       '<label class="filter-control"><span>Status</span>' +
-      '<select class="suite-select" id="payroll-status">' + payrollStatusOptions() + '</select></label>' +
+      '<select class="suite-select" id="payroll-status">' + payrollStatusOptions(beforeStatus) + '</select></label>' +
       attendanceSelect('payroll-location', 'Site', state.payroll.discrepancyLocation,
         [['all', 'All sites']].concat(payrollLocations.map(function (location) { return [location, location]; }))) +
       '<label class="cov-ctl"><input type="checkbox" id="payroll-missing-date"' +
@@ -3990,8 +4149,7 @@
 
   /* Hours pulled from Beeline, period by period. The interesting number is what
      moved AFTER the period closed -- money already out the door being changed
-     behind it. Nothing is flagged until a close time has been recorded, because
-     a guessed cutoff would either cry wolf or stay silent. */
+     behind it. The close is the Wednesday after the week ending, at midnight. */
   function payrollHours() {
     var pr = state.payroll;
     var picker = '<div class="filter-row cov-controls">' +
@@ -4003,19 +4161,18 @@
           }).join('')
         : '<option value="">No periods yet</option>') +
       '</select></label>' +
-      (pr.week ? '<label class="cov-ctl"><span>' + (closeDate() ? 'Payroll close time' : 'Set close time') + '</span><input class="suite-input" type="datetime-local" ' +
-        'id="payroll-close" value="' + (closeDate() ? esc(dtValue(closeDate())) : '') + '"></label>' +
-        '<span class="cov-asof-note">' + (pr.period && pr.period.closesAt
-          ? 'Changes after this are flagged · ' + esc(Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time') +
-            (pr.period.closeBy ? ' · set by ' + esc(pr.period.closeBy) : '')
-          : '<b>Not set</b> · post-close changes are not inferred') + '</span>' : '') +
+      /* The close time is not asked for. Every week closes the same way -- the
+         Wednesday after the week ending, at midnight -- so it is worked out and
+         shown. One recorded on the period (from before) still wins. */
+      (pr.week && closeDate() ? '<span class="cov-asof-note">Closes <b>' + esc(closeLabel(closeDate())) + '</b>' +
+        (pr.period && pr.period.closesAt ? '' : ' · automatic') + ' · changes after that are flagged</span>' : '') +
       '</div>';
 
     if (pr.loading) return picker + loadingPanel('this pay period');
     if (!pr.periods.length) {
       return picker + '<section class="suite-panel"><div class="workflow-empty">' +
-        'No Beeline hours have arrived yet. Once the scheduled report starts sending data, the first pull becomes ' +
-        'the baseline and later pulls are compared with it.</div></section>';
+        'No Beeline hours have arrived yet. Once the scheduled report starts sending data, each pull is ' +
+        'compared with the first pull after the week closed.</div></section>';
     }
     var period = pr.period || {};
     var snaps = period.snapshots || [];
@@ -4025,21 +4182,21 @@
     var changes = rawChanges.filter(function (change) {
       var person = profile(change.badge);
       var review = reviews[PayrollCore.changeKey(change)];
-      if (state.payroll.afterCloseOnly && !change.afterClose) return false;
+      if (state.payroll.afterCloseOnly && !isAfterClose(change)) return false;
       if (state.payroll.review === 'reviewed' && !review) return false;
       if (state.payroll.review === 'unreviewed' && review) return false;
       if (hoursQuery && searchText(person, (change.name || '') + ' ' + (change.badge || '') + ' ' +
           (change.location || '') + ' ' + (change.kind || '')).toLowerCase().indexOf(hoursQuery) === -1) return false;
       return true;
     });
-    var afterClose = rawChanges.filter(function (c) { return c.afterClose; });
+    var afterClose = rawChanges.filter(isAfterClose);
     state.payroll.filteredChanges = changes;
     var latest = snaps.length ? snaps[snaps.length - 1] : null;
     var sum = (latest && latest.summary) || {};
 
     return picker +
       '<div class="metric-strip">' +
-      metric('Changed after close', afterClose.length, period.closesAt ? 'Since ' + esc(shortWhen(period.closesAt)) : 'No close date set',
+      metric('Changed after close', afterClose.length, closeDate() ? 'Since ' + closeLabel(closeDate()) : 'No week chosen',
         afterClose.length ? 'orange' : 'green') +
       metric('Hours on file', sum.totalHours == null ? '—' : sum.totalHours, (sum.people || 0) + ' associates') +
       metric('Changes this period', (period.changes || []).length, 'Across ' + snaps.length + ' pull' + (snaps.length === 1 ? '' : 's')) +
@@ -4061,12 +4218,13 @@
         changes.slice(0, MAX_ROWS).map(function (c) {
           var p = profile(c.badge);
           var review = reviews[PayrollCore.changeKey(c)];
-          return '<tr id="record-' + esc(PayrollCore.changeKey(c)) + '" tabindex="-1" class="' + (c.afterClose ? 'cov-row bad' : '') + '"><td>' +
+          var late = isAfterClose(c);
+          return '<tr id="record-' + esc(PayrollCore.changeKey(c)) + '" tabindex="-1" class="' + (late ? 'cov-row bad' : '') + '"><td>' +
             (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(p.name) + '</div>'
                : '<div class="name">' + esc(c.name || c.badge || c.key) + '</div>') +
             '<div class="sub">' + (idLine(profile(c.badge)) || esc(c.badge || c.key || '')) + '</div></td>' +
             '<td><span class="cov-status ' + (c.kind === 'removed' ? 'bad' : c.kind === 'added' ? 'warn' : '') + '">' +
-            esc(c.kind) + '</span>' + (c.afterClose ? '<span class="cov-flag bad">after close</span>' : '') + '</td>' +
+            esc(c.kind) + '</span>' + (late ? '<span class="cov-flag bad">after close</span>' : '') + '</td>' +
             '<td>' + esc(c.from) + '</td><td>' + esc(c.to) + '</td>' +
             '<td class="' + (c.delta > 0 ? 'delta-up' : c.delta < 0 ? 'delta-down' : '') + '">' +
             (c.delta > 0 ? '+' : '') + esc(c.delta) + '</td>' +
@@ -4081,14 +4239,36 @@
             '</td></tr>';
         }).join('') + '</tbody></table></div>' + rowCap(Math.min(changes.length, MAX_ROWS), changes.length)
         : empty('No changes recorded', snaps.length < 2
-            ? 'The first pull is a baseline. Changes appear from the second pull onward.'
-            : 'Hours have not moved since the first pull.')) +
+            ? 'Changes are measured against the first pull after the week closed, so they appear from the next pull on.'
+            : 'Hours have not moved since the first pull after the week closed.')) +
       '</section>';
   }
+  /* When the chosen week closed: a time recorded on the period (from before the
+     close time was automatic) wins; otherwise the Wednesday after the week
+     ending, at midnight -- the same every week, so nobody is asked for it. */
   function closeDate() {
     var c = state.payroll.period && state.payroll.period.closesAt;
     var d = c ? new Date(c) : null;
-    return d && !isNaN(d.getTime()) ? d : null;
+    if (d && !isNaN(d.getTime())) return d;
+    return automaticClose(state.payroll.week);
+  }
+  function automaticClose(week) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(week || ''));
+    if (!m) return null;
+    var d = new Date(+m[1], +m[2] - 1, +m[3]);
+    if (isNaN(d.getTime())) return null;
+    do { d.setDate(d.getDate() + 1); } while (d.getDay() !== 3);
+    return d;
+  }
+  function closeLabel(d) {
+    return d ? d.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit' }) : '';
+  }
+  function isAfterClose(c) {
+    if (!c) return false;
+    if (c.afterClose) return true;
+    var close = closeDate(), at = Date.parse(c.at || '');
+    return !!close && isFinite(at) && at > close.getTime();
   }
 
   /* The same status, for an account that may not change it. A disabled <select>
@@ -4861,15 +5041,17 @@
   function shiftKeyPanel() {
     var rows = shiftKeyRows();
     var total = (state.stores.shiftKey || []).length;
+    var sync = state.plx.sync;
+    /* There is one workbook upload, on On-Premise; this page only reads what it
+       left behind, so the status here is that upload's: when it ran, and
+       whether the Key came with it. */
+    var keyMissing = !total && sync && sync.syncedAt;
     return '<section class="suite-panel"><div class="suite-panel-head">' +
-      '<h2>Shifts in the PLX workbook</h2>' +
-      (mayImport() ? '<div class="suite-actions"><label class="suite-btn cov-pick' +
-        (total ? '' : ' primary') + '">Import PLX workbook' +
-        '<input type="file" accept=".xlsx,.xls" data-shift-book aria-label="Import PLX workbook"></label></div>' : '') +
-      '</div>' +
-      '<p class="perf-note">Straight off the workbook: its shift list (the <b>Geodis Key</b> tab) says which shifts each ' +
-      'building runs and for which client account, and each building\u2019s headcount tab says who is on each one. ' +
-      'This is a read of the workbook — correct it there, then import again.</p>' +
+      '<h2>Shifts in the PLX workbook</h2></div>' +
+      workbookPointer() +
+      '<p class="perf-note">Straight off the workbook: the <b>Geodis Key</b> tab says which shifts each ' +
+      'building runs and for which client account, and each building\u2019s headcount tab say who is on each one. ' +
+      'This is a read of the workbook — correct it there, then upload it again.</p>' +
       (rows.length ? '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
         '<th>Building</th><th>Account</th><th>Shift</th><th>Hours</th><th>Job titles</th><th>On it</th>' +
         '</tr></thead><tbody>' +
@@ -4893,9 +5075,12 @@
             '<td>' + (g.onIt || '<span class="sub">0</span>') + '</td></tr>';
         }).join('') + '</tbody></table></div>' + rowCap(Math.min(rows.length, MAX_ROWS), rows.length)
         : empty(total ? 'No workbook shifts in this market'
-            : 'The workbook has not been imported yet',
+            : keyMissing ? 'The Geodis Key has not been read yet'
+            : 'The workbook has not been uploaded yet',
           total ? 'Choose another market, or check the building is on the Buildings list.'
-            : 'Import the PLX workbook to read its shift list and headcount tabs.')) +
+            : keyMissing ? 'The workbook was uploaded ' + formatDate(sync.syncedAt) +
+              ', before the upload also read its Geodis Key. Upload it again on On-Premise to list the shifts here.'
+            : 'Upload the PLX workbook on On-Premise; its Geodis Key and headcount tabs fill this list.')) +
       '</section>';
   }
 
@@ -5754,23 +5939,18 @@
       'page as out of date.</p></div>';
   }
 
+  /* One line: where the workbook this page reconciles against comes from. The
+     upload itself lives on On-Premise only -- one place, one behaviour. */
   function plxBar() {
-    // When the workbook last landed and what came out of it. Plumbing.
-    if (!showsProvenance()) return '';
-    var p = state.plx, sync = p.sync;
-    var when = sync && sync.syncedAt ? shortWhen(sync.syncedAt) : '';
-    return '<section class="suite-panel plx-bar"><div class="plx-info">' +
-      '<strong>Roster, shifts and open orders</strong>' +
+    var sync = state.plx.sync;
+    return '<p class="workbook-pointer">' +
       (sync && sync.syncedAt
-        ? '<span>From the PLX workbook · ' + esc(sync.shiftTags || 0) + ' shift tags across ' +
-          esc(sync.sites || 0) + ' sites · ' + esc(sync.openOrders || 0) + ' open orders · synced ' +
-          esc(when) + ' (' + esc(ageLabel(sync.syncedAt)) + ')</span>'
-        : '<span class="warn-text">No PLX workbook has been uploaded yet, so there is nothing ' +
-          'to reconcile against. Upload it on the On-Premise page.</span>') +
-      (p.note ? '<span class="plx-note">' + esc(p.note) + '</span>' : '') +
-      '</div>' +
-      '<button class="suite-btn" data-nav="coverage">Upload a workbook</button></section>' +
-      (sync && sync.warnings && sync.warnings.length
+        ? 'Reconciled against the PLX workbook uploaded ' + esc(formatDate(sync.syncedAt)) +
+          ' (' + esc(ageLabel(sync.syncedAt)) + '). '
+        : '<span class="warn-text">No PLX workbook has been uploaded yet, so there is nothing to ' +
+          'reconcile against.</span> ') +
+      '<a href="' + routeHref('coverage') + '" data-nav="coverage">Upload it on On-Premise</a>.</p>' +
+      (showsProvenance() && sync && sync.warnings && sync.warnings.length
         ? '<div class="warn-banner cov-warn"><strong>From the last workbook</strong><ul>' +
           sync.warnings.slice(0, 6).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') +
           (sync.warnings.length > 6 ? '<li>…and ' + (sync.warnings.length - 6) + ' more.</li>' : '') +
@@ -6681,6 +6861,9 @@
     if (badge !== undefined) state.profileBadge = badge;
     state.highlightId = options.record || '';
     if (!options.keepQuery) state.query = '';
+    // "Back to task queue" belongs to the page opened from Tasks, not to
+    // wherever somebody wandered off to afterwards.
+    if (!options.keepReturn) state.returnTaskContext = null;
     state.shell.mobileOpen = false;
     state.shell.accountOpen = false;
     syncRoute(!!options.replace);
@@ -6690,20 +6873,26 @@
     if (title) title.focus();
   }
 
-  window.addEventListener('popstate', function () {
+  window.addEventListener('popstate', function (e) {
     var params = new URLSearchParams(location.search);
     var routed = redirectRoute(params.get('view') || 'overview', params.get('tab') || '');
     state.view = routed.view;
     state.profileBadge = params.get('badge') || null;
     state.highlightId = params.get('record') || '';
-    if (params.get('market')) state.market = params.get('market');
+    state.returnTaskContext = null;
     state.query = params.get('q') || '';
     if (state.view === 'settings' && params.get('tab')) state.admin.tab = params.get('tab');
     if (state.view === 'payroll' && params.get('tab')) state.payroll.tab = params.get('tab');
     applyRouteFilters(params);
     state.shell.mobileOpen = false;
     state.shell.accountOpen = false;
-    render();
+    /* The market goes through setMarket(), like the picker, so the workbook,
+       Meeting Prep and the reconciliation all follow it. Setting the field
+       directly left those showing the market Back had just left. A route with
+       no market is "All markets" -- every route written here names any other. */
+    var market = params.get('market') || (e && e.state && e.state.market) || 'all';
+    if (market !== state.market) setMarket(market);
+    else render();
     var title = document.getElementById('suite-page-title');
     if (title) title.focus();
   });
@@ -6792,7 +6981,6 @@
      text box where no report can reach it. */
   var TASK_FORMS = {
     note:       ['title', 'associate', 'market', 'due', 'owner', 'detail'],
-    pto:        ['associate', 'ptoDates', 'detailOptional'],
     attendance: ['associate', 'exceptionType', 'exceptionDate', 'detail'],
     payroll:    ['associate', 'weekEnding', 'issueType', 'detail'],
     status:     ['associate', 'currentStatus'],
@@ -6809,8 +6997,15 @@
     var scope = accountMarkets();
     return scope.length ? scope.slice().sort() : markets();
   }
+  /* What can be raised by hand. Time off is not on the list: it is raised on
+     the IL PTO tracker and worked on the Time Off page, and a "PTO request"
+     task was a second, disconnected copy of that. Derived PTO rows still carry
+     the kind, so the Tasks filter keeps it. */
+  function taskKindChoices() {
+    return TasksCore.KINDS.filter(function (k) { return k.key !== 'pto'; })
+      .map(function (k) { return [k.key, k.label]; });
+  }
   var TASK_KIND_NOTES = {
-    pto: 'This is filed as a time-off request, not a task — it appears on the Time Off page where it can be approved.',
     payroll: 'Payroll issues escalate after ' + TasksCore.kindMeta('payroll').hours + ' hours, not the usual 48.',
     attendance: 'Recorded here so it is not forgotten. The occurrence itself still belongs on the PLX workbook.',
     status: 'For chasing a system that disagrees about somebody. The current reading is filled in from the reconciliation.',
@@ -6839,9 +7034,6 @@
             'badge', 'badge-optional', badge || '') +
             '<div class="field-preview full" id="task-associate-preview" role="status">' +
             (p ? 'Linked to ' + esc(p.name) + ' · ' + idLine(p) : 'No associate linked') + '</div>';
-        case 'ptoDates':
-          return field('First day off', 'start', 'date', '') +
-            field('Last day off', 'end', 'date', '');
         case 'exceptionType':
           return field('Exception', 'exceptionType', 'select', TasksCore.EXCEPTION_TYPES[0],
             TasksCore.EXCEPTION_TYPES);
@@ -6872,8 +7064,6 @@
           return field('Due date', 'due', 'date', '');
         case 'detail':
           return field('Detail', 'detail', 'textarea', '');
-        case 'detailOptional':
-          return field('Detail (optional)', 'detail', 'textarea', '');
       }
       return '';
     }).join('');
@@ -6886,14 +7076,12 @@
      blank. */
   function taskFormProblem(data, p) {
     var kind = data.kind;
-    var needsWho = ['pto', 'attendance', 'payroll', 'status', 'terminate'];
+    if (kind === 'pto') {
+      return 'Time off is not raised as a task. Raise it on the IL PTO tracker — it then shows on the Time Off page.';
+    }
+    var needsWho = ['attendance', 'payroll', 'status', 'terminate'];
     if (needsWho.indexOf(kind) !== -1 && !String(data.badge || '').trim()) {
       return 'A ' + TasksCore.kindMeta(kind).label.toLowerCase() + ' is about a person — pick an associate.';
-    }
-    if (kind === 'pto') {
-      if (!String(data.start || '').trim()) return 'Which day is the first day off?';
-      var s0 = String(data.start || ''), e0 = String(data.end || '').trim();
-      if (e0 && e0 < s0) return 'The last day off is before the first.';
     }
     if (kind === 'attendance' && !String(data.exceptionDate || '').trim()) {
       return 'Which day did it happen? An undated attendance note cannot be matched to the workbook.';
@@ -6926,7 +7114,7 @@
      Typing one was the only way before, so an attendance note and a payroll
      issue looked identical in the list once saved. */
   function taskTitleFor(data, p) {
-    var who = (p && p.name) || data.name || data.badge || 'unknown';
+    var who = displayName((p && p.name) || data.name) || data.badge || 'nobody in particular';
     switch (data.kind) {
       case 'attendance':
         return [data.exceptionType || 'Attendance', who, formatDate(data.exceptionDate) || data.exceptionDate]
@@ -7039,8 +7227,7 @@
          they were raising, and asked nobody for the thing that actually
          identifies the work -- which day the absence was, which week the pay was
          short. So a payroll issue and a follow-up looked identical once saved. */
-      fields = field('Kind', 'kind', 'select', TasksCore.DEFAULT_KIND,
-          TasksCore.KINDS.map(function (k) { return [k.key, k.label]; })) +
+      fields = field('Kind', 'kind', 'select', TasksCore.DEFAULT_KIND, taskKindChoices()) +
         '<div class="task-kind-note full" id="task-kind-note">' +
         esc(taskKindNote(TasksCore.DEFAULT_KIND)) + '</div>' +
         '<div class="task-kind-fields full" id="task-fields">' +
@@ -7167,6 +7354,15 @@
       go('tasks', undefined, { keepQuery: true, scrollY: taskContext.scrollY || 0 });
       return;
     }
+    if (e.target.closest('[data-open-past-timeoff]')) {
+      state.returnTaskContext = { filters: Object.assign({}, state.tasks), query: state.query,
+        scrollY: window.scrollY || 0 };
+      state.query = '';
+      state.timeoff.status = 'all'; state.timeoff.type = 'all';
+      state.timeoff.window = 'past'; state.timeoff.needsAction = true;
+      go('timeoff', undefined, { keepQuery: true, keepReturn: true });
+      return;
+    }
     var sourceLink = e.target.closest('[data-open-source]');
     if (sourceLink) {
       var sourceParts = sourceLink.dataset.openSource.split('|');
@@ -7174,11 +7370,19 @@
       state.returnTaskContext = { filters: Object.assign({}, state.tasks), query: state.query,
         scrollY: window.scrollY || 0 };
       state.query = '';
+      /* Whatever filter is in force on the page being opened could be hiding
+         the very row it was opened for, so those filters go. */
       if (sourcePanel === 'timeoff') {
         var sourceRecord = (state.stores.timeOff || []).filter(function (row) { return row.id === sourceId; })[0];
+        state.timeoff.status = 'all'; state.timeoff.type = 'all';
+        state.timeoff.window = 'all'; state.timeoff.needsAction = false;
         if (sourceRecord && isCompletedRequest(sourceRecord)) state.timeoff.showCompleted = true;
       }
-      if (sourcePanel === 'payroll') state.payroll.tab = 'discrepancies';
+      if (sourcePanel === 'payroll') {
+        state.payroll.tab = 'discrepancies';
+        state.payroll.discrepancyStatus = 'all'; state.payroll.discrepancyLocation = 'all';
+        state.payroll.missingDate = false;
+      }
       var hourChange = sourcePanel === 'payroll' && (state.payroll.openChanges || [])
         .filter(function (c) { return c.id === sourceId; })[0];
       if (hourChange) {
@@ -7186,7 +7390,7 @@
         state.payroll.tab = 'hours';
         state.payroll.review = 'all';
         state.payroll.afterCloseOnly = false;
-        go('payroll', undefined, { keepQuery: true, record: sourceId });
+        go('payroll', undefined, { keepQuery: true, record: sourceId, keepReturn: true });
         var openIt = function () {
           return openPayrollWeek(hourChange.weekEnding).then(function () {
             var row = document.getElementById('record-' + sourceId);
@@ -7198,7 +7402,7 @@
           .catch(function () { loadPayrollIndex(); });
         return;
       }
-      go(sourcePanel, undefined, { keepQuery: true, record: sourceId });
+      go(sourcePanel, undefined, { keepQuery: true, record: sourceId, keepReturn: true });
       setTimeout(function () {
         var target = document.getElementById('record-' + sourceId);
         if (target) { target.scrollIntoView({ block: 'center' }); target.focus(); }
@@ -7208,7 +7412,10 @@
     var returnRoster = e.target.closest('[data-return-roster]');
     if (returnRoster) {
       var prior = state.rosterContext || {};
-      state.query = prior.query || state.query || '';
+      /* The search comes back only if it was the roster's own. A profile opened
+         from Tasks or Time Off carried THAT page's search here, and the roster
+         then came up filtered by it -- usually to nobody. */
+      state.query = prior.fromView === 'associates' ? (prior.query || '') : '';
       state.statusFilter = prior.statusFilter || state.statusFilter;
       if (prior.sort) state.sort.associates = prior.sort;
       go('associates', undefined, { keepQuery: true, scrollY: prior.scrollY || 0 });
@@ -7436,7 +7643,7 @@
     }
     var prof = e.target.closest('[data-profile]');
     if (prof) {
-      state.rosterContext = { query: state.query, statusFilter: state.statusFilter,
+      state.rosterContext = { query: state.query, fromView: state.view, statusFilter: state.statusFilter,
         sort: Object.assign({}, state.sort.associates), scrollY: window.scrollY || 0 };
       go('profile', prof.dataset.profile, { keepQuery: true });
       return;
@@ -7745,6 +7952,9 @@
     'Terminated': { kind: 'terminate', verb: 'End the assignment for' }
   };
   function taskFromDisposition(rec, date) {
+    return attendanceTaskFromDisposition(rec, date).then(function () { return endTaskFromDisposition(rec, date); });
+  }
+  function endTaskFromDisposition(rec, date) {
     var spec = DISPOSITION_TASKS[rec.disposition];
     if (!spec) return Promise.resolve();
     var id = TasksCore.idFor(spec.kind, rec.key + ':' + date);
@@ -7765,6 +7975,57 @@
       // The documentation itself already saved; say what did not follow.
       console.warn('Could not raise the follow-up task.', err);
       alert('The note was saved, but the follow-up task could not be raised.\n\n' + err.message);
+    });
+  }
+  /* An absence that costs points is a job: somebody has to put it on the
+     attendance tab of the PLX workbook. Recording it here raises that job
+     rather than leaving "3 pts on the workbook" for the manager to remember.
+
+     One task per person per day, so re-picking the disposition updates it
+     rather than adding another. Switching to something that costs nothing
+     cancels it while it is still open. It closes itself once the workbook
+     shows that day's occurrence -- see completeTasksFromSourceEvidence(). */
+  function attendanceTaskFromDisposition(rec, date) {
+    var occ = DISPOSITION_OCCURRENCE[rec.disposition];
+    var id = TasksCore.idFor('attendance', rec.key + ':' + date);
+    var current = (state.stores.tasks || []).filter(function (t) { return t && t.id === id; })[0];
+    var actor = currentActor(false);
+    var write;
+    if (occ && occ.points > 0) {
+      var p = rec.badge ? profile(rec.badge) : null;
+      var who = displayName(p ? p.name : rec.name) || rec.badge || 'this associate';
+      var pts = occ.points + ' pt' + (occ.points === 1 ? '' : 's');
+      var fields = {
+        title: 'Add ' + who + '’s ' + pts + ' to the attendance workbook',
+        detail: occ.type + ' on ' + date + ' — marked "' + rec.disposition + '" on the on-premise check' +
+          (rec.reason ? ' (' + rec.reason + ')' : '') + '. Log it on the attendance tab of the PLX ' +
+          'workbook; this closes itself once the workbook shows it.',
+        exceptionType: occ.type, exceptionDate: date
+      };
+      if (current && TasksCore.isOpen(TasksCore.normalize(current))) {
+        if (current.title === fields.title && current.detail === fields.detail) return Promise.resolve();
+        write = Object.assign({}, current, fields, { updatedAt: new Date().toISOString() });
+      } else if (current) {
+        return Promise.resolve();          // already worked; documenting again must not reopen it
+      } else {
+        write = TasksCore.create(Object.assign({
+          id: id, kind: 'attendance', badge: rec.badge || '', name: p ? p.name : (rec.name || ''),
+          market: p ? (p.market || '') : '', location: p ? (p.locationLabel || '') : '', due: date,
+          source: 'On-premise check', sourceKind: 'coverage', sourceId: rec.key
+        }, fields), actor, new Date());
+      }
+    } else if (current && TasksCore.isOpen(TasksCore.normalize(current))) {
+      write = TasksCore.pipeline.applyStatus(current, 'Cancelled', actor, new Date(),
+        'Disposition changed to ' + (rec.disposition || 'not documented'));
+      write.updatedAt = write.statusUpdatedAt;
+    } else {
+      return Promise.resolve();
+    }
+    return SuiteData.saveRecord('tasks', write).then(function () {
+      return SuiteData.loadCollection('tasks');
+    }).then(function (rows) { state.stores.tasks = rows; }).catch(function (err) {
+      console.warn('Could not raise the attendance task.', err);
+      alert('The note was saved, but the task to log it on the workbook could not be raised.\n\n' + err.message);
     });
   }
 
@@ -7862,22 +8123,6 @@
       return;
     }
     if (e.target.id === 'payroll-week') { openPayrollWeek(e.target.value); return; }
-    if (e.target.id === 'payroll-close') {
-      var week = state.payroll.week;
-      if (!week) return;
-      var message = e.target.value
-        ? 'Set this as the payroll close time? Every later hours change will be highlighted as post-close.'
-        : 'Remove the payroll close time? Post-close changes will no longer be identified for this period.';
-      if (!confirm(message)) { render(); return; }
-      var iso = e.target.value ? new Date(e.target.value).toISOString() : '';
-      SuiteData.savePayrollClose(week, iso).then(function () {
-        return SuiteData.loadPayrollPeriod(week);
-      }).then(function (period) {
-        state.payroll.period = period;
-        render();
-      }).catch(function (err) { alert('That close date could not be saved.\n\n' + err.message); });
-      return;
-    }
     if (e.target.id === 'review-date') {
       var date = e.target.value;
       state.coverage.reviewDate = date;
@@ -7958,7 +8203,7 @@
        so it is gated at the point the file is chosen. Refusing after the parse
        would let somebody watch a workbook be read and only then be told it was
        never going to be saved. */
-    var importer = e.target.closest('[data-cov],[data-shift-book],[data-pto-book],[data-req-file]');
+    var importer = e.target.closest('[data-cov],[data-pto-book],[data-req-file]');
     if (importer && importer.files && importer.files.length && !guard('import', 'import reports')) {
       importer.value = '';
       return;
@@ -7970,9 +8215,6 @@
       readCoverageFile(cov.files[0]);
       return;
     }
-    var book = e.target.closest('[data-shift-book]');
-    if (book && book.files && book.files[0]) { readShiftWorkbook(book.files[0]); return; }
-
     var ptoBook = e.target.closest('[data-pto-book]');
     if (ptoBook && ptoBook.files && ptoBook.files[0]) { readPtoTracker(ptoBook.files[0]); return; }
 
@@ -8285,29 +8527,12 @@
       var problem = taskFormProblem(data, p);
       if (problem) { alert(problem); return; }
 
-      if (data.kind === 'pto') {
-        /* PTO belongs to the Time Off workflow, so this files a REQUEST, not a
-           task -- the form asks for the days off rather than a due date, and
-           those become the request's dates. A request with the wrong dates was
-           the reason these went missing from the Time Off page. */
-        var submittedAt = new Date().toISOString();
-        var start = String(data.start || '').trim();
-        var end = String(data.end || '').trim() || start;
-        data = {
-          id: 'TO' + Date.now(), badge: data.badge || '', name: data.name || '',
-          market: data.market || '', type: 'PTO', start: start, end: end,
-          hours: 0, status: 'Received', source: 'Raised from Tasks',
-          notes: String(data.detail || '').trim(),
-          submittedAt: submittedAt, createdAt: submittedAt, updatedAt: submittedAt
-        };
-        type = 'timeoff';
-      } else {
-        // Most kinds name themselves from what was entered. Only the two
-        // open-ended ones ask somebody to write a title.
-        data.title = String(data.title || '').trim() || taskTitleFor(data, p);
-        type = 'tasks';
-        data = TasksCore.create(data, currentActor(true) || null, new Date());
-      }
+      // Most kinds name themselves from what was entered. Only the two
+      // open-ended ones ask somebody to write a title. (Time off never reaches
+      // here: taskFormProblem() sends it to the tracker.)
+      data.title = String(data.title || '').trim() || taskTitleFor(data, p);
+      type = 'tasks';
+      data = TasksCore.create(data, currentActor(true) || null, new Date());
     }
     if (!data.id) data.id = type.slice(0, 2).toUpperCase() + Date.now();
     closeDialog();

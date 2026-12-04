@@ -81,8 +81,7 @@ const rowFor = name => $$('.cov-row').filter(r => r.textContent.indexOf(name) !=
   Object.defineProperty(input, 'files', { value: [new w.File([new Uint8Array([1])], 'On Premise - Simple_' + TODAY + 'T09_00_00.000.csv')], configurable: true });
   input.dispatchEvent(new w.Event('change', { bubbles: true }));
   await settle(140);
-  $('#cov-status').value = 'all';
-  $('#cov-status').dispatchEvent(new w.Event('change', { bubbles: true }));
+  click($('.filter-row [data-cov-preset="all"]'));
   await settle(60);
 
   console.log('— the floor —');

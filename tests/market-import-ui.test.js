@@ -1,9 +1,10 @@
-/* The "Import PLX workbook" control writes whole collections from the browser,
-   so it is where another market's workbook could most easily wipe Chicago's.
-   With St. Louis chosen in the picker, importing St. Louis's workbook must carry
-   every Chicago shift tag and Geodis Key row over untouched; with Chicago chosen,
-   Chicago's import must leave St. Louis's alone; and a workbook for the wrong
-   market must write nothing at all. (DOM) */
+/* The one workbook upload (On-Premise) sends the file to the server, which
+   writes the shift tags; the suite then writes the Geodis Key itself, as a whole
+   collection -- so that is where another market's workbook could most easily
+   wipe Chicago's. With St. Louis chosen in the picker, uploading St. Louis's
+   workbook must carry every Chicago Key row over untouched; with Chicago chosen,
+   Chicago's upload must leave St. Louis's alone; and a workbook the server
+   refuses as the wrong market must leave the Key alone too. (DOM) */
 const { JSDOM } = require('jsdom');
 const fs = require('fs');
 const path = require('path');
@@ -53,6 +54,25 @@ function boot(market, book, shiftsStore, keyStore, oldServer) {
       posts.push({ url: u, body });
       if (u.indexOf('shiftKey=1') !== -1 && Array.isArray(body.records)) store.shiftKey = body.records;
       else if (u.indexOf('shifts=1') !== -1 && Array.isArray(body.records)) store.shifts = body.records;
+      /* The server's side of the upload, as far as this test needs it: it
+         refuses a workbook whose sites belong to another market, and otherwise
+         replaces that market's workbook tags (functions/index.js). */
+      if (u.indexOf('plxUpload=1') !== -1) {
+        const want = body.market || 'Chicago';
+        const site = Object.keys(BOOKS[book]).filter(n => / - HC$/.test(n))[0].slice(0, 4);
+        const owner = LOCATIONS.filter(l => l.code === site)[0].market;
+        if (owner !== want) {
+          return Promise.resolve({ ok: false, status: 400,
+            json: () => Promise.resolve({ ok: false, error: 'This is ' + owner + '\'s workbook, not ' + want + '\'s.' }) });
+        }
+        const tag = want === 'Chicago' ? '' : want;
+        const SK = w.ShiftKey, sheets = Object.keys(BOOKS[book]).map(n => ({ name: n, aoa: BOOKS[book][n] }));
+        const fresh = SK.toShiftRecords(SK.parseHeadcount(sheets, w.ScheduleCore.rosterKey), SK.parseShiftKey(BOOKS[book]['Geodis Key']))
+          .map(r => Object.assign({}, r, { source: 'PLX workbook' }, tag ? { workbookMarket: tag } : {}));
+        store.shifts = store.shifts.filter(r => r.source !== 'PLX workbook' || (r.workbookMarket || '') !== tag).concat(fresh);
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true,
+          sync: { market: want, syncedAt: new Date().toISOString(), shiftTags: fresh.length, sites: 1 } }) });
+      }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
     }
     const reply = x => Promise.resolve({ ok: true, json: () => Promise.resolve(x) });
@@ -78,7 +98,9 @@ async function importBook(env) {
     { badge: '2', person: 'Sam Lou', action: 'matched', actionLabel: 'Matched', reason: '', market: 'St. Louis' }] } }));
   env.w.__setRole('manager');
   await settle(30);
-  const input = env.d.querySelector('[data-shift-book]');
+  env.d.querySelector('[data-nav="coverage"]').dispatchEvent(new env.w.MouseEvent('click', { bubbles: true }));
+  await settle(40);
+  const input = env.d.querySelector('[data-cov="workbook"]');
   Object.defineProperty(input, 'files', { value: [new env.w.File([new Uint8Array([1])], 'book.xlsx')], configurable: true });
   input.dispatchEvent(new env.w.Event('change', { bubbles: true }));
   await settle(120);
@@ -86,7 +108,7 @@ async function importBook(env) {
 const sameRecords = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 (async () => {
-  console.log('— St. Louis imports its workbook —');
+  console.log('— St. Louis uploads its workbook —');
   let env = boot('St. Louis', 'stl', CHICAGO_SHIFTS, CHICAGO_KEY);
   await importBook(env);
   const chiAfter = env.store.shifts.filter(r => !r.workbookMarket);
@@ -95,10 +117,12 @@ const sameRecords = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   t('St. Louis\'s tags are tagged with its market', env.store.shifts.some(r => r.eid === '80-SLOU0003' && r.workbookMarket === 'St. Louis'));
   t('the Chicago Key rows are carried over', sameRecords(env.store.shiftKey.filter(r => !r.workbookMarket), CHICAGO_KEY));
   t('St. Louis\'s Key rows are its own', env.store.shiftKey.some(r => r.building === '1523' && r.workbookMarket === 'St. Louis'));
-  t('the message says whose', /for St\. Louis/.test(env.d.body.textContent));
+  t('the upload says it is St. Louis\'s', /St\. Louis workbook/.test(env.d.body.textContent));
+  t('the Key went to the server once, as a whole collection',
+    env.posts.filter(p => /shiftKey=1/.test(p.url)).length === 1);
   const stlShifts = env.store.shifts, stlKey = env.store.shiftKey;
 
-  console.log('— Chicago imports its workbook afterwards —');
+  console.log('— Chicago uploads its workbook afterwards —');
   env = boot('Chicago', 'chi', stlShifts, stlKey);
   await importBook(env);
   t('St. Louis tags are left alone', sameRecords(env.store.shifts.filter(r => r.workbookMarket), stlShifts.filter(r => r.workbookMarket)));
@@ -107,16 +131,17 @@ const sameRecords = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     !env.store.shifts.some(r => r.eid === '80-ACHI0001'));
   t('and its records stay untagged', env.store.shifts.filter(r => r.eid === '80-NCHI0009').every(r => !('workbookMarket' in r)));
 
-  console.log('— with no other market stored, Chicago\'s import saves exactly what it did before —');
+  console.log('— with no other market stored, Chicago\'s Key is simply this workbook\'s —');
   env = boot('all', 'chi', CHICAGO_SHIFTS, CHICAGO_KEY);
   await importBook(env);
-  t('only the new workbook\'s tags, as before', env.store.shifts.length === 1 && env.store.shifts[0].eid === '80-NCHI0009');
+  t('only the new workbook\'s Key rows', env.store.shiftKey.length === 1 && env.store.shiftKey[0].building === '1502' &&
+    !('workbookMarket' in env.store.shiftKey[0]));
 
   console.log('— the wrong workbook for the market —');
   env = boot('St. Louis', 'chi', CHICAGO_SHIFTS, CHICAGO_KEY);
   await importBook(env);
-  t('is refused, saying why', /St\. Louis/.test(env.d.body.textContent) && /Chicago/.test(env.d.body.textContent));
-  t('and nothing is written', !env.posts.some(p => /shifts=1|shiftKey=1/.test(p.url)));
+  t('is refused', /Upload failed/.test(env.d.body.textContent));
+  t('and the Key is not touched', !env.posts.some(p => /shifts=1|shiftKey=1/.test(p.url)));
   env = boot('Chicago', 'stl', CHICAGO_SHIFTS, CHICAGO_KEY);
   await importBook(env);
   t('St. Louis\'s workbook with Chicago chosen is refused too', !env.posts.some(p => /shifts=1|shiftKey=1/.test(p.url)));
@@ -125,10 +150,11 @@ const sameRecords = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   env = boot('St. Louis', 'stl', CHICAGO_SHIFTS, CHICAGO_KEY, true);
   await importBook(env);
   t('St. Louis\'s import is refused against an old server', /not been updated/.test(env.d.body.textContent));
-  t('and writes nothing', !env.posts.some(p => /shifts=1|shiftKey=1/.test(p.url)));
+  t('and sends nothing', !env.posts.some(p => /plxUpload=1|shifts=1|shiftKey=1/.test(p.url)));
   env = boot('Chicago', 'chi', CHICAGO_SHIFTS, CHICAGO_KEY, true);
   await importBook(env);
-  t('Chicago\'s import still works against it, as today', env.posts.some(p => /shifts=1/.test(p.url)));
+  t('Chicago\'s upload still works against it, as today', env.posts.some(p => /plxUpload=1/.test(p.url)) &&
+    env.posts.some(p => /shiftKey=1/.test(p.url)));
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

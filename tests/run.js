@@ -73,6 +73,7 @@ const SUITES = [
   { file: 'payroll-ui.test.js', name: 'Payroll tab (DOM)', dom: true },
   { file: 'tasks-ui.test.js', name: 'Tasks page + the raise-a-task button (DOM)', dom: true },
   { file: 'hour-change-tasks.test.js', name: 'hours changed after close, as tasks (DOM)', dom: true },
+  { file: 'simplify-ui.test.js', name: 'names, links, Time Off and the one workbook upload (DOM)', dom: true },
   { file: 'eid-identity.test.js', name: 'EID as the identifier people work from (DOM)', dom: true },
   { file: 'pto-ui.test.js', name: 'PTO, phone numbers and no-timeclock rows on the floor (DOM)', dom: true },
   { file: 'location-sort.test.js', name: 'site / account column + sorting (DOM)', dom: true },

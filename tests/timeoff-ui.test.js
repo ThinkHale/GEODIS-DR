@@ -187,8 +187,17 @@ const rowFor = name => $$('.suite-table tbody tr').find(tr => tr.textContent.ind
   done.dispatchEvent(new w.Event('change', { bubbles: true }));
   await settle(20);
   t('the finished request is listed', !!completedRow());
-  t('alongside the rest', $$('.status-select').length === 4);
-  t('showing where it stands', completedRow().querySelector('.status-select').value === 'Completed');
+  t('alongside the rest', $$('.suite-table tbody tr').length === 4);
+  /* It came from the IL tracker, and the next import overwrites whatever is set
+     here -- so its status is read-only, with the way to the tracker instead. */
+  t('showing where it stands, read-only', !completedRow().querySelector('.status-select') &&
+    completedRow().querySelector('.cov-status').textContent.trim() === 'Completed');
+  t('and where to change it', /Change it in the IL tracker/.test(completedRow().textContent));
+  t('removing it is tucked into the row menu, not a red button',
+    !!completedRow().querySelector('details.row-menu [data-del]') &&
+    !$$('.suite-table [data-del]').some(b => !b.closest('details.row-menu')) &&
+    !/Remove local copy/.test(d.body.textContent));
+  t('the page says once where a request lives', /IL PTO tracker/.test(($('.timeoff-where') || {}).textContent || ''));
   t('the box stays ticked', $('#timeoff-completed').checked);
 
   console.log('— and unticking hides them again —');

@@ -195,6 +195,29 @@ t('and still produces records',
   FI.toRequests({ name: 'Luz Grachen', dates: '8/25/26', duration: 'A full day', responseId: '1' },
     { byName, rosterKey: SC.rosterKey, now: NOW }).records.length === 1);
 
+console.log('— an impossible date is not used —');
+p = FI.parseDates('12/23/36', NOW);
+t('ten years out is dropped', p.dates.length === 0);
+t('and named in plain words', p.warnings.some(w => /2036-12-23 is more than a year away/.test(w) && /check the date with the associate/.test(w)));
+t('before 2020 is dropped', FI.parseDates('3/4/19', NOW).dates.length === 0);
+t('next spring still reads', FI.parseDates('4/2/27', NOW).dates[0] === '2027-04-02');
+t('a good date beside a bad one is kept', JSON.stringify(FI.parseDates('8/28/26, 12/23/36', NOW).dates) === '["2026-08-28"]');
+out = FI.toRequests(Object.assign({}, sub, { dates: '12/23/36' }), { byName, rosterKey: SC.rosterKey, now: NOW });
+t('so no record is filed for it', out.records.length === 0);
+
+console.log('— leaving early and calling in sick are attendance, not PTO —');
+out = FI.toRequests(Object.assign({}, sub, { dates: '8/24/26', reason: 'Left early, I was feeling sick' }),
+  { byName, rosterKey: SC.rosterKey, now: NOW });
+t('left early is filed as Left early', out.records[0].type === 'Left early' && out.kind === 'Left early');
+t('and the warning says to log it on the workbook', out.warnings.some(w => /log it on the workbook/.test(w)));
+t('went home early too', FI.classify({ reason: 'went home early' }, ['2026-08-25'], NOW) === 'Left early');
+t('Spanish "me fui temprano"', FI.classify({ reason: 'me fui temprano por dolor' }, ['2026-08-25'], NOW) === 'Left early');
+t('sick today is Called in sick', FI.classify({ reason: 'I am sick' }, ['2026-08-25'], NOW) === 'Called in sick');
+t('Spanish "enferma"', FI.classify({ reason: 'estoy enferma' }, ['2026-08-24'], NOW) === 'Called in sick');
+t('sick time booked ahead stays PTO', FI.classify({ reason: 'surgery, will be ill' }, ['2026-09-10'], NOW) === 'PTO');
+t('a plain vacation stays PTO', FI.classify({ reason: 'Family trip' }, ['2026-09-10'], NOW) === 'PTO');
+t('"Bill" is not "ill"', FI.classify({ reason: 'Bill payment day' }, ['2026-08-20'], NOW) === 'PTO');
+
 console.log('— shared modules stay in sync between root and functions —');
 ['reconcile-core.js', 'schedule-core.js', 'form-intake.js', 'pipeline-core.js', 'timeoff-core.js', 'payroll-core.js'].forEach(f => {
   const rootFile = path.join(__dirname, '..', f);

@@ -1,6 +1,7 @@
-/* Importing the PLX workbook through the UI: the roster picks up shift tags, an
-   individual tag can be corrected, and a tagged-but-unscheduled person lands in
-   the right headcount block. */
+/* Uploading the PLX workbook through the UI -- once, on On-Premise: the server
+   writes the shift tags, the suite keeps the Geodis Key, the roster picks the
+   tags up, an individual tag can be corrected, and hours supplied by hand
+   survive the next upload. */
 const { JSDOM } = require('jsdom');
 const fs = require('fs');
 const path = require('path');
@@ -34,6 +35,7 @@ const hcAoa = [
 const posts = [];
 let stored = [];
 let storedKey = [];
+let plxSync = {};
 const dom = new JSDOM(`<!doctype html><html><body class="suite-active">
  <div id="suite-root"></div><header>legacy</header><main id="recon-main"><div id="tbody">R</div></main>
 </body></html>`, { runScripts: 'outside-only', url: 'https://geodis.ebtools.pro/' });
@@ -56,6 +58,19 @@ w.fetch = (url, opt) => {
     const body = JSON.parse(opt.body);
     posts.push({ url: u, body });
     if (u.indexOf('shiftKey=1') !== -1 && Array.isArray(body.records)) storedKey = body.records;
+    /* The server's half of the one upload (functions/index.js applyPlxWorkbook):
+       it reads the HC tabs against the Key and replaces the workbook's tags,
+       keeping any set by hand in the suite. */
+    if (u.indexOf('plxUpload=1') !== -1) {
+      const SK = w.ShiftKey, book = w.XLSX.read();
+      const sheets = book.SheetNames.map(n => ({ name: n, aoa: book.Sheets[n] }));
+      const hc = SK.parseHeadcount(sheets, w.ScheduleCore.rosterKey);
+      const fromBook = SK.toShiftRecords(hc, SK.parseShiftKey(keyAoa)).map(r => Object.assign({}, r, { source: 'PLX workbook' }));
+      stored = fromBook.concat(stored.filter(r => r.source !== 'PLX workbook' &&
+        !fromBook.some(b => b.nameKey && b.nameKey === r.nameKey)));
+      plxSync = { syncedAt: new Date().toISOString(), shiftTags: fromBook.length, sites: 1, openOrders: 0 };
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, sync: plxSync }) });
+    }
     if (u.indexOf('shifts=1') !== -1) {
       if (Array.isArray(body.records)) stored = body.records;
       else if (body._delete) stored = stored.filter(r => r.id !== body.id);
@@ -74,7 +89,7 @@ w.fetch = (url, opt) => {
   if (u.indexOf('users=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ users: [] }) });
   if (u.indexOf('shiftTypes=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ shiftTypes: [] }) });
   if (u.indexOf('appConfig=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ appConfig: [] }) });
-  if (u.indexOf('plx=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ sync: {} }) });
+  if (u.indexOf('plx=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ sync: plxSync }) });
   if (u.indexOf('schedule=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ schedule: {} }) });
   if (u.indexOf('coverage=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ coverage: {} }) });
   const k = u.match(/\?(\w+)=1/)[1];
@@ -85,6 +100,15 @@ w.fetch = (url, opt) => {
 const d = w.document, $ = s => d.querySelector(s), $$ = s => Array.from(d.querySelectorAll(s));
 const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
 const settle = ms => new Promise(r => setTimeout(r, ms));
+// The one workbook upload, on On-Premise.
+const uploadWorkbook = async () => {
+  click($('[data-nav="coverage"]'));
+  await settle(40);
+  const input = $('[data-cov="workbook"]');
+  Object.defineProperty(input, 'files', { value: [new w.File([new Uint8Array([1])], 'PLX.xlsx')], configurable: true });
+  input.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle(160);
+};
 // Find the column by its header, not its position -- adding a column upstream
 // should not silently point this at the wrong cell.
 const colIndex = label => $$('.suite-table thead th')
@@ -110,30 +134,29 @@ const shiftCellFor = name => {
   t('nobody is tagged yet', shiftCellFor('Luz Grachen') === 'Set shift');
   const panel = $('.shift-import .perf-note').textContent;
   t('the panel says 0 of 3 are tagged', panel.indexOf('0 of 3 associates') === 0);
-  t('an import control is offered', !!$('[data-shift-book]'));
+  t('there is no second upload here', !$('[data-shift-book]') && !$('.shift-import input[type="file"]'));
+  t('just a line saying where the workbook is uploaded',
+    !!$('.shift-import .workbook-pointer [data-nav="coverage"]') &&
+    /not been uploaded yet/.test($('.shift-import .workbook-pointer').textContent));
 
-  console.log('— importing the workbook —');
-  const input = $('[data-shift-book]');
-  Object.defineProperty(input, 'files', { value: [new w.File([new Uint8Array([1])], 'PLX.xlsx')], configurable: true });
-  input.dispatchEvent(new w.Event('change', { bubbles: true }));
-  await settle(80);
-
-  const post = posts.filter(p => p.url && p.url.indexOf('shifts=1') !== -1).pop();
-  t('tags POSTed to the shared store', !!post);
-  t('sent as a bulk replace', Array.isArray(post.body.records));
-  t('both HC blocks read', post.body.records.length === 2);
-  const luzRec = post.body.records.find(r => r.name === 'Grachen, Luz');
-  t('EID carried', luzRec.eid === '80-LGRACH3897');
-  t('id namespaced by EID', luzRec.id === 'eid:80-LGRACH3897');
-  t('hours resolved from the Key tab', luzRec.hours === '6am-2:30pm Mon-Fri');
-  t('name key is the cross-source form', luzRec.nameKey === w.ScheduleCore.rosterKey('Luz Grachen'));
+  console.log('— uploading the workbook on On-Premise —');
+  click($('[data-nav="coverage"]'));
+  await settle(40);
+  t('On-Premise offers it in plain words', /Upload the PLX workbook/.test(($('[data-cov="workbook"]').closest('label') || {}).textContent || ''));
+  await uploadWorkbook();
+  const sent = posts.filter(p => p.url && p.url.indexOf('plxUpload=1') !== -1).pop();
+  t('the file goes to the server once', !!sent && !!sent.body.fileBase64 && sent.body.fileName === 'PLX.xlsx');
+  t('the suite does not write the tags itself as well',
+    !posts.some(p => p.url && p.url.indexOf('shifts=1') !== -1 && Array.isArray(p.body.records)));
+  t('the upload says what it refreshed', /2 shift tags across 1 sites/.test(d.body.textContent));
+  click($('[data-nav="associates"]'));
+  await settle(40);
 
   console.log('— the roster picks them up —');
   t('Luz is now 1st', shiftCellFor('Luz Grachen') === '1st');
   t('Abel is now 2nd', shiftCellFor('Abel Munoz') === '2nd');
   t('the untagged associate is untouched', shiftCellFor('Uma Untagged') === 'Set shift');
-  t('a report is shown', d.body.textContent.indexOf('shift tags imported') !== -1);
-  t('it says how many reached a profile', d.body.textContent.indexOf('matched a roster profile by name') !== -1);
+  t('and the pointer says when it was uploaded', /last uploaded/.test($('.shift-import .workbook-pointer').textContent));
   t('the profile carries the tag', w.GEODISSuite.profile('215001').shift === '1st');
   t('and its hours', w.GEODISSuite.profile('215001').shiftHours === '6am-2:30pm Mon-Fri');
   t('tags survive a rebuild', (w.GEODISSuite.state.stores.shifts || []).length === 2);
@@ -189,8 +212,7 @@ const shiftCellFor = name => {
   t('under an id stable enough to re-import over',
     redbull.id === keyPost.body.records.find(r => r.account === 'REDBULL').id &&
     redbull.id.length <= 64);
-  t('the import report says the Key was read',
-    /shifts from the Geodis Key/.test(d.body.textContent));
+  t('the upload note says the Key was read', /3 shifts from the Geodis Key/.test(w.GEODISSuite.state.plx.note));
 
   console.log('— and Settings shows them —');
   w.__setRole('admin');
@@ -201,6 +223,9 @@ const shiftCellFor = name => {
   await settle(120);
   const keyTable = $$('.suite-table').filter(x => /Job titles/.test(x.querySelector('thead').textContent))[0];
   t('a workbook shift table is on the page', !!keyTable);
+  t('Settings has no upload of its own', !$('[data-shift-book]') && !!$('.workbook-pointer [data-nav="coverage"]'));
+  t('and reads the upload\'s real date', /last uploaded/.test($('.workbook-pointer').textContent) &&
+    !/not been (imported|uploaded) yet/.test(d.body.textContent));
   const rowText = n => Array.from(keyTable.querySelectorAll('tbody tr'))
     .filter(r => r.textContent.indexOf(n) !== -1)[0];
   t('both accounts are listed', !!rowText('REDBULL') && !!rowText('CCM'));
@@ -253,14 +278,12 @@ const shiftCellFor = name => {
   t('the row now shows them', /10pm-6:30am Mon-Fri/.test(gapRow().textContent));
   t('and marks them as supplied here', /Set here/.test(gapRow().textContent));
 
-  console.log('— and they survive the next import —');
-  const input2 = $$('[data-shift-book]')[0];
-  Object.defineProperty(input2, 'files', { value: [new w.File([new Uint8Array([1])], 'PLX.xlsx')], configurable: true });
-  input2.dispatchEvent(new w.Event('change', { bubbles: true }));
-  await settle(120);
+  console.log('— and they survive the next upload —');
+  $$('#suite-modal [data-close]').forEach(click);
+  await uploadWorkbook();
   const reKey = posts.filter(p => p.url && p.url.indexOf('shiftKey=1') !== -1).pop();
   const reSaved = reKey.body.records.find(r => r.account === 'LEGO');
-  t('a re-import does not undo them', reSaved.hoursOverride === '10pm-6:30am Mon-Fri');
+  t('a re-upload does not undo them', reSaved.hoursOverride === '10pm-6:30am Mon-Fri');
   t('while the Key half is still re-read', reSaved.hours === '');
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');

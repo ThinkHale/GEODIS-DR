@@ -210,8 +210,11 @@ const writes = () => posts.filter(p => p.url).length;
   await settle(60);
   click($('[data-nav="associates"]'));
   await settle(40);
-  t('a colleague can still import', !!$('[data-shift-book]'));
   t('without the panel of counts around it', !$('.source-disclosure'));
+  t('the roster points to the one upload', !!$('.workbook-pointer [data-nav="coverage"]'));
+  click($('[data-nav="coverage"]'));
+  await settle(40);
+  t('a colleague can still upload the workbook there', !!$('[data-cov="workbook"]'));
 
   /* Signed out in another tab, or a role taken away mid-session. The server says
      no; the page has to put the gate back rather than quietly stop working. */

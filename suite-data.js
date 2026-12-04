@@ -49,6 +49,102 @@
     { max: Infinity, standing: 'Termination review', cls: 'bad' }
   ];
 
+  /* ---------- the attendance policy ----------
+     The bands above are only the DEFAULT. A site can set its own through
+     Settings (appConfig attendanceBands / attendanceRollingDays), which arrives
+     here as stores.attendancePolicy:
+
+       { bands: [3, 5, 7, 9], rollingDays: 0 }
+
+     bands are the most points a person can carry and still be in Good standing,
+     Verbal, Written and Final, in that order; anything above the last is
+     Termination review. rollingDays > 0 means an occurrence older than that
+     many days stops carrying points; 0 means points never age out here.
+
+     Anything that is not four ascending positive numbers is refused in favour
+     of the defaults. A typo in Settings must not quietly put somebody on a
+     final warning. */
+  var DEFAULT_ATTENDANCE_POLICY = { bands: [3, 5, 7, 9], rollingDays: 0 };
+  var BAND_NAMES = POINT_BANDS.map(function (b) { return { standing: b.standing, cls: b.cls }; });
+
+  function validBands(list) {
+    if (!Array.isArray(list) || list.length !== 4) return null;
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var raw = list[i];
+      if (raw === '' || raw == null || typeof raw === 'boolean') return null;
+      var n = Number(raw);
+      if (!isFinite(n) || n <= 0) return null;
+      if (i && n <= out[i - 1]) return null;
+      out.push(n);
+    }
+    return out;
+  }
+  function validRollingDays(v) {
+    if (v === '' || v == null || typeof v === 'boolean') return 0;
+    var n = Number(String(v).trim());
+    if (!isFinite(n) || n <= 0) return 0;
+    return Math.floor(n);
+  }
+  function normalizeAttendancePolicy(p) {
+    p = p || {};
+    return {
+      bands: validBands(p.bands) || DEFAULT_ATTENDANCE_POLICY.bands.slice(),
+      rollingDays: validRollingDays(p.rollingDays)
+    };
+  }
+  /* The policy as Settings stores it. getFn(key) returns the appConfig value
+     as a string -- "3,5,7,9" and "180" -- or '' when the key is unset. */
+  function policyFromConfig(getFn) {
+    var get = typeof getFn === 'function' ? getFn : function () { return ''; };
+    var rawBands = String(get('attendanceBands') == null ? '' : get('attendanceBands')).trim();
+    var bands = rawBands ? validBands(rawBands.split(',').map(function (s) { return s.trim(); })) : null;
+    return {
+      bands: bands || DEFAULT_ATTENDANCE_POLICY.bands.slice(),
+      rollingDays: validRollingDays(get('attendanceRollingDays'))
+    };
+  }
+  // The five standing rows for a set of four thresholds.
+  function bandsFor(policy) {
+    var b = normalizeAttendancePolicy(policy).bands;
+    return BAND_NAMES.map(function (name, i) {
+      return { max: i < b.length ? b[i] : Infinity, standing: name.standing, cls: name.cls };
+    });
+  }
+
+  /* ---------- a balance is not an occurrence ----------
+     The PLX import (functions/attendance-import.js build()) stores a person's
+     Current Points as ONE event: id "AT-BAL-<hash of badge>", type "Opening
+     Balance", dated the day of the import. It is GEODIS's running total, not
+     something that happened on that day -- so approved PTO covering the import
+     day must not excuse it, and a rolling window must not age it out (the
+     workbook has already aged it). The id prefix is checked as well as the
+     type, so the rule holds even if a type is ever renamed. */
+  function isBalanceEvent(e) {
+    if (!e) return false;
+    return /^AT-BAL-/.test(String(e.id || '')) || /^opening balance$/i.test(String(e.type || '').trim());
+  }
+
+  /* Today's date where the branches are, as YYYY-MM-DD. The rolling window is
+     a calendar question, and a browser in another time zone -- or a server in
+     UTC after 6pm Chicago -- must not age a point a day early. */
+  function chicagoToday(now) {
+    var d = now instanceof Date ? now : new Date();
+    try {
+      var parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago',
+        year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d);
+      var get = function (t) { return (parts.filter(function (p) { return p.type === t; })[0] || {}).value; };
+      return get('year') + '-' + get('month') + '-' + get('day');
+    } catch (err) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  function dayNumber(iso) {
+    var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return null;
+    return Math.round(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000);
+  }
+
   /* ---------- helpers ---------- */
   function normBadge(v) {
     if (v == null) return '';
@@ -120,6 +216,7 @@
       endReason: '',
       // Joined below.
       attendance: [], points: 0, standing: '', standingCls: '',
+      excusedByPto: 0, expiredOccurrences: 0,
       timeOff: [], performance: null, score: null, note: '',
       transitionAssociate: false, transitionPtoInitial: 0, transitionPtoBalance: 0,
       shift: '', shiftBuilding: '', shiftHours: '', shiftSource: '',
@@ -298,6 +395,10 @@
     });
 
     var notes = stores.notes || {};
+    var policy = normalizeAttendancePolicy(stores.attendancePolicy);
+    var bandTable = bandsFor(policy);
+    // Injectable so a test can say what "today" is; otherwise today in Chicago.
+    var todayNum = policy.rollingDays > 0 ? dayNumber(stores.today || chicagoToday()) : null;
     byBadge.forEach(function (p) {
       /* Approved time off answers for the day it covers. An occurrence logged
          against a day the person had approved off is left on the ledger -- it
@@ -314,12 +415,34 @@
            references with the store, so zeroing in place would edit the stored
            event itself -- the next rebuild would see nothing to excuse, and if
            the request were later denied the original points would be gone. */
+        /* A running balance is never excused. Its date is the day it was
+           IMPORTED, not a day anything happened, so PTO that happens to cover
+           the import day would otherwise wipe the person's whole balance. */
         p.attendance = p.attendance.map(function (e) {
+          if (isBalanceEvent(e)) return e;
           var req = e.date ? cover(p.timeOff, e.date) : null;
           if (!req || !num(e.points)) return e;
-          var out = {};
-          Object.keys(e).forEach(function (k) { out[k] = e[k]; });
+          var out = copyEvent(e);
           out.excusedBy = { id: req.id, type: req.type || 'PTO', start: req.start || '', end: req.end || '' };
+          out.originalPoints = num(e.points);
+          out.points = 0;
+          return out;
+        });
+      }
+      /* The rolling window. An occurrence older than the window stays on the
+         ledger -- it happened -- but stops carrying points, by the same
+         copy-don't-mutate route as an excused one. Exactly rollingDays old
+         still counts; the day after, it does not. The workbook balance and the
+         unscored workbook history are left alone: GEODIS already ages the
+         balance before it reaches us, and history carries no points. */
+      if (todayNum != null) {
+        p.attendance = p.attendance.map(function (e) {
+          if (isBalanceEvent(e) || e.historical || e.excusedBy || !num(e.points)) return e;
+          var d = dayNumber(e.date);
+          if (d == null || todayNum - d <= policy.rollingDays) return e;
+          var out = copyEvent(e);
+          out.expired = true;
+          out.expiredAfterDays = policy.rollingDays;
           out.originalPoints = num(e.points);
           out.points = 0;
           return out;
@@ -327,7 +450,8 @@
       }
       p.points = p.attendance.reduce(function (n, e) { return n + num(e.points); }, 0);
       p.excusedByPto = p.attendance.filter(function (e) { return e.excusedBy; }).length;
-      var band = bandFor(p.points);
+      p.expiredOccurrences = p.attendance.filter(function (e) { return e.expired; }).length;
+      var band = bandFor(p.points, bandTable);
       p.standing = band.standing;
       p.standingCls = band.cls;
       p.score = scoreOf(p);
@@ -419,11 +543,20 @@
     return (rows || []).filter(function (row) { return !byBadge.has(normBadge(row.badge)); });
   }
 
-  function bandFor(points) {
-    for (var i = 0; i < POINT_BANDS.length; i++) {
-      if (points <= POINT_BANDS[i].max) return POINT_BANDS[i];
+  // A shallow copy, so a derived ledger row never edits the stored record.
+  function copyEvent(e) {
+    var out = {};
+    Object.keys(e).forEach(function (k) { out[k] = e[k]; });
+    return out;
+  }
+
+  // bands: a table from bandsFor(); omitted, the default POINT_BANDS.
+  function bandFor(points, bands) {
+    var table = bands || POINT_BANDS;
+    for (var i = 0; i < table.length; i++) {
+      if (points <= table[i].max) return table[i];
     }
-    return POINT_BANDS[POINT_BANDS.length - 1];
+    return table[table.length - 1];
   }
 
   /* Composite score = the average of whichever performance metrics we actually
@@ -825,6 +958,12 @@
     buildProfiles: buildProfiles,
     unmatched: unmatched,
     bandFor: bandFor,
+    bandsFor: bandsFor,
+    DEFAULT_ATTENDANCE_POLICY: DEFAULT_ATTENDANCE_POLICY,
+    policyFromConfig: policyFromConfig,
+    normalizeAttendancePolicy: normalizeAttendancePolicy,
+    isBalanceEvent: isBalanceEvent,
+    chicagoToday: chicagoToday,
     scoreOf: scoreOf,
     loadCollection: loadCollection,
     getSourceState: getSourceState,

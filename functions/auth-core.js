@@ -47,7 +47,7 @@
        admin       everything, plus the settings panel.
 
      'roles' is separated from 'admin' on purpose. It is what lets a manager
-     staff their own team without also handing them the RC base URL, the domain
+     staff their own team without also handing them the app settings, the domain
      allowlist and the ability to disable an administrator. */
   var ROLES = [
     { key: 'pending', label: 'No access', rank: 0, can: [] },

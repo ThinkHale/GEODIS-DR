@@ -19,7 +19,7 @@
  *
  * All logic lives in this file, with no DOM access, so the browser tool and a future
  * scheduled Cloud Function can never drift apart -- the same arrangement
- * reconcile-core.js already has with the Beeline/RC crosscheck.
+ * reconcile-core.js already has with the Beeline/CRM crosscheck.
  */
 (function (root) {
   'use strict';
@@ -101,7 +101,7 @@
     return clean(s);
   }
 
-  /* Both WFM reports say "Last, First", but the RC/Beeline roster says
+  /* Both WFM reports say "Last, First", but the CRM/Beeline roster says
      "First Last". nameKey() deliberately keeps the comma so two WFM reports can
      never silently unify a reversed name -- which means it can NEVER match a
      roster name. rosterKey() is the cross-source key: it reduces either order to
@@ -203,7 +203,7 @@
     return m ? { name: m[1].trim(), id: m[2].trim() } : { name: s, id: '' };
   }
 
-  /* The WFM id is namespaced by site: "80-CTHOMA4835", "80-302660". Beeline and RC
+  /* The WFM id is namespaced by site: "80-CTHOMA4835", "80-302660". Beeline and CRM
      may carry only the bare part, so the suffix is kept alongside the full id and
      both are tried when reaching for a roster badge. */
   function idSuffix(v) {

@@ -3,7 +3,7 @@
 ## One roster
 
 The suite has no roster of its own. Every associate profile is derived from the
-RC / Beeline assignment snapshot that already lands each morning, so there is
+CRM / Beeline assignment snapshot that already lands each morning, so there is
 never a second list of people to keep in sync.
 
 ```text
@@ -20,8 +20,9 @@ Power Automate  ->  syncReport (Cloud Function)  ->  snapshots/latest.json
 > Dynamics CRM view *All GEODIS Actives* (see SETUP.md, "The CRM file comes from
 > OneDrive now"). Wherever this document says RC, read CRM: same slot, same
 > badge join, and the EID is the CRM's `Employee Number`, which is the number RC
-> called Legacy Contact ID. What the CRM view does not carry is the Salesforce
-> record ids behind the "RC profile" links, or ended assignments: an end is read
+> called Legacy Contact ID. The crm-reports job adds the CRM record ids (`CRM Assignment Id`,
+> `CRM Employee Id`), which the profile and task pages turn into "Open in CRM"
+> links. The view does not carry ended assignments: an end is read
 > from who dropped off the file between one day and the next (SETUP.md, "Ends:
 > who dropped off the file").
 
@@ -29,7 +30,7 @@ Power Automate  ->  syncReport (Cloud Function)  ->  snapshots/latest.json
 because an assignment exists; the suite offers no way to add one by hand.
 
 **Badge is the primary key** throughout — it is already the join between Beeline
-and RC, and it is what the timeclock, attendance, and scorecard reports key on.
+and CRM, and it is what the timeclock, attendance, and scorecard reports key on.
 Badges are normalized (`SuiteData.normBadge`) before every lookup, matching
 `reconcile-core.js`, so `1005.0`, `1,005`, and `1005 ` are one person.
 
@@ -428,7 +429,7 @@ shifts a building runs and when. `shift-key.js` parses both, with no DOM access.
 
 ### The EID is not a badge
 
-WFM EIDs look like `80-LGRACH3897`; the RC/Beeline roster is keyed by numeric
+WFM EIDs look like `80-LGRACH3897`; the CRM/Beeline roster is keyed by numeric
 badges like `215005`. Measured against the live snapshot, **1 of 1217** badges is
 in WFM form — they are separate namespaces with effectively no overlap. So a
 shift record carries both its EID (which matches the on-premise report directly)
@@ -817,14 +818,14 @@ Three identifiers, and no single source states more than two of them:
 
 | Number | Stated by | On a profile |
 | --- | --- | --- |
-| Badge | RC / Beeline | `badge` |
-| RC Legacy Contact ID (the "EID" the team searches by) | RC | `empNumber` |
+| Badge | CRM / Beeline | `badge` |
+| CRM Employee Number (the "EID" the team searches by; RC called it Legacy Contact ID) | CRM | `empNumber` |
 | Timeclock id, `80-AWILLI3693` (the workbook's "EID" column, and WFM's) | PLX workbook, on-premise report | `timeclockId` |
 
 The Beeline export cannot carry the timeclock id, so a profile only ever learns
-one by **matching on name** — and the workbook and RC disagree about surnames
+one by **matching on name** — and the workbook and CRM disagree about surnames
 often enough that people fall through. One letter is enough: the workbook's
-`Wilingham, Ahmad` against RC's `Willingham, Ahmad` and that associate reaches no
+`Wilingham, Ahmad` against CRM's `Willingham, Ahmad` and that associate reaches no
 profile at all, so their attendance, points and time off go nowhere.
 
 `ShiftKey.connectionReview()` lists every workbook row whose timeclock id is on no
@@ -918,7 +919,7 @@ is reported and falls back to the week ending rather than invented.
 
 ### Identity
 
-The tracker's `EID` is the **RC Legacy Contact ID**, matched against a profile's
+The tracker's `EID` is the **CRM Employee Number** (RC's old Legacy Contact ID), matched against a profile's
 `empNumber`. It is *not* the WFM timeclock id that the PLX workbook also calls
 "EID" — see [Connecting the workbook roster to profiles](#connecting-the-workbook-roster-to-profiles).
 Against the live roster that reaches 45 of 56 requests; the rest are past
@@ -968,7 +969,7 @@ payroll/discrepancies.json          [] payroll discrepancy workflow records
 ```
 
 Transition PTO is stored separately from the daily roster because the roster is
-rebuilt from RC / Beeline. When an approved PTO request belongs to a transition
+rebuilt from CRM / Beeline. When an approved PTO request belongs to a transition
 associate, the time-off write allocates hours against `transitionPtoBalance`
 first and records the split on the request as `transitionHours` and
 `accrualHours`. Editing, cancelling, or deleting the request releases and
@@ -1031,7 +1032,7 @@ Two rules do the heavy lifting, both in `can()`:
 - **Disabled beats everything.** A disabled admin is not an admin.
 
 `roles` is a separate permission from `admin` on purpose: it lets a manager give
-colleagues and other managers a role without also handing them the RC base URL,
+colleagues and other managers a role without also handing them the app settings,
 the domain allowlist, and the ability to disable an administrator. A manager's
 ceiling is Manager — `grantableRoles()` returns only roles at or below the
 actor's own rank, and `canManage()` refuses an account that outranks them **and

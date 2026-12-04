@@ -632,7 +632,7 @@ function actionPill(action){
   return `<span class="chip ${a.cls}">${a.label}</span>`;
 }
 /* Somebody has already decided this assignment ends; the paperwork just has not
-   caught up. Both exports are pulled overnight, so RC will not show the end
+   caught up. Both exports are pulled overnight, so CRM will not show the end
    until the task is worked and tomorrow's file lands -- and for that whole day
    the row reads exactly like one nobody has looked at. Saying so is what stops
    it being ended twice, or chased by a second person.
@@ -704,7 +704,7 @@ function renderTable(){
       const personLine=r.person
         ? `<button type="button" class="pname" data-profile="${esc(r.badge)}" aria-label="Open profile for ${esc(personLabel)}, badge ${esc(r.badge)}">${esc(r.person)}</button>`
         : '<span class="pname name-empty">Unknown</span>';
-      // For the "Other" bucket, show the raw RC location so it can be triaged.
+      // For the "Other" bucket, show the raw CRM location so it can be triaged.
       const mkt = r.market
         ? (r.marketRaw ? esc(r.market)+' <span class="mkt-raw">· '+esc(r.marketRaw)+'</span>' : esc(r.market))
         : '<span class="name-empty">-</span>';

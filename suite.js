@@ -1,6 +1,6 @@
 /* GEODIS Management Suite -- shell and modules.
  *
- * The roster is not stored here. It is derived from the RC / Beeline assignment
+ * The roster is not stored here. It is derived from the CRM / Beeline assignment
  * snapshot that the reconciliation view loads each morning (see suite-data.js),
  * so there is exactly one list of people in the product. Attendance, time off,
  * performance, and requisitions are shared server collections, keyed by badge.
@@ -41,7 +41,7 @@
      here and still be marked absent by the sheet that actually gets paid from.
      The button is a link to the sheet instead.
 
-     Settings -> RC links can override this (`ilPtoTrackerUrl`); the constant is
+     Settings can override this (`ilPtoTrackerUrl`); the constant is
      the default so the link works on a fresh deployment. */
   var IL_PTO_TRACKER_URL = 'https://empb-my.sharepoint.com/:x:/g/personal/rachelkasinski_employbridge_com/' +
     'ETtHT_ffXhxBt2RmRtTfWzMBLAitwPYA_Qebdzbh0cO8JA?e=N440c1' +
@@ -371,7 +371,7 @@
   /* ---------- identifying an associate ----------
      Three numbers follow these people around and they are not interchangeable:
 
-       EID          the Legacy Contact ID in RC. 7-8 digits. This is what the
+       EID          the CRM Employee Number (the old RC Legacy Contact ID). 7-8 digits. This is what the
                     team searches by, so it is what the tool leads with.
        Badge        the Beeline assignment number. 6 digits. It is what records
                     are keyed by internally, because it is the one every report
@@ -545,7 +545,7 @@
     if (closingSourceTasks || !state.storesLoaded || !mayEdit()) return;
     var ended = {};
     (state.records || []).forEach(function (r) {
-      // Positive RC evidence only. `endCrm` means RC is still the system that
+      // Positive CRM evidence only. `endCrm` means CRM is still the system that
       // needs work, so it must not close an assignment-end task.
       if (r && r.badge && (r.endDate || r.action === 'endBeeline')) {
         ended[SuiteData.normBadge(r.badge)] = true;
@@ -1107,15 +1107,22 @@
     });
   }
 
-  /* ---------- links into RC ----------
-     Gone. The RC (Salesforce) deep links needed a base URL and an object name
-     typed into Settings, nobody kept them current, and a dead "RC profile"
-     link is worse than none. These stay as no-ops only so the pages that still
-     call them render nothing in their place. */
-  function rcContactLink() { return ''; }
-  function rcAssignmentCell() { return ''; }
-  function rcLinksOffNote() { return ''; }
-  function rcAssignmentLink() { return ''; }
+  /* ---------- links into CRM ----------
+     The CRM export carries each row's Dynamics record ids (assignment and
+     employee), so a profile or task can open the record in CRM itself. No
+     setting is needed: CRM has one address. Without an id there is no link,
+     rather than a link that goes nowhere. */
+  function crmLink(entity, id, label) {
+    var href = typeof ReconcileCore !== 'undefined' && ReconcileCore.crmRecordUrl ? ReconcileCore.crmRecordUrl(entity, id) : '';
+    if (!href) return '';
+    return '<a class="crm-link" target="_blank" rel="noopener" href="' + esc(href) + '">' + esc(label) + ' ↗</a>';
+  }
+  function crmEmployeeLink(p, label) { return crmLink('cda_employee', p && p.contactId, label || 'CRM profile'); }
+  function crmAssignmentLink(p, label) { return crmLink('cda_assignment', p && p.assignmentId, label || 'CRM assignment'); }
+  function crmAssignmentCell(p) {
+    var link = crmAssignmentLink(p, 'Open assignment in CRM');
+    return link ? '<div class="sub">' + link + '</div>' : '';
+  }
 
   /* "Former" rather than "Ended" for somebody the reconciliation has dropped
      entirely: their assignment did not just end, the roster no longer carries
@@ -1559,7 +1566,7 @@
       (p.altName ? '<p class="sub">Also on file as “' + esc(p.altName) + '”</p>' : '') + '</div>' +
       '<div class="profile-chips">' + statusChip(p) + reconChip(p) +
       (p.transitionAssociate ? '<span class="status info">Transition associate</span>' : '') +
-      rcContactLink(p) + rcAssignmentLink(p) +
+      crmEmployeeLink(p) + crmAssignmentLink(p) +
       (p.phone ? '<a class="suite-btn" href="tel:' + esc(ContactsCore.e164(p.phone)) + '">Call</a>' :
         mayEdit() ? '<button type="button" class="suite-btn" data-phone-edit="' + esc(p.badge) + '">Add mobile</button>' : '') +
       (mayEdit() ? '<button type="button" class="suite-btn" data-add="task" data-badge="' + esc(p.badge) + '">Raise task</button>' : '') +
@@ -1606,8 +1613,8 @@
       detail('End date', p.endDate ? formatDate(p.endDate) : '') + detail('End reason', p.endReason) +
       detail('Market', p.market + (p.marketVerified ? '' : ' (inferred)')) +
       detail('Recommended action', p.actionLabel) +
-      (p.contactId ? '<dt>RC record</dt><dd>' + rcContactLink(p, 'Associate') +
-        ' ' + rcAssignmentLink(p, 'Assignment') + '</dd>' : '') +
+      (p.contactId || p.assignmentId ? '<dt>In CRM</dt><dd>' + crmEmployeeLink(p, 'Employee') +
+        ' ' + crmAssignmentLink(p, 'Assignment') + '</dd>' : '') +
       detail('Reason', p.actionReason) +
       (p.newBadge ? detail('Replacement badge', p.newBadge) : '') +
       (p.note ? detail('Shared note', p.note) : '') +
@@ -1696,7 +1703,7 @@
      is being looked at, so it can never be a week out of date the way an uploaded
      export could. How old the workbook itself is, is reported by staleNote().
 
-     All of the matching lives in schedule-core.js, the same way the Beeline/RC
+     All of the matching lives in schedule-core.js, the same way the Beeline/CRM
      crosscheck lives in reconcile-core.js, so an automated import can reuse it
      without going through the DOM.
 
@@ -3151,7 +3158,7 @@
     return set || IL_PTO_TRACKER_URL;
   }
 
-  // EID (the RC Legacy Contact ID the tracker writes) -> badge.
+  // EID (the CRM Employee Number the tracker writes) -> badge.
   function badgeForEid() {
     var map = {};
     allProfiles().forEach(function (p) {
@@ -3847,7 +3854,6 @@
     var rows = sorted.filter(function (t) { return !t.past; }).concat(sorted.filter(function (t) { return t.past; }));
 
     return hero('Tasks', 'Everything outstanding, from wherever it was raised. A task stays until somebody marks it complete.') +
-      rcLinksOffNote() +
       '<div class="metric-strip">' +
       metric('Urgent', sum.urgent, 'Overdue — should have moved on by now', sum.urgent ? 'orange' : 'green') +
       metric('Due soon', sum.due, 'In the last quarter of their window') +
@@ -3885,7 +3891,7 @@
       (t.due ? 'Due ' + esc(formatDate(t.due)) : 'No due date') + '</div></td>' +
       '<td>' + (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(p.name) + '</div>' +
                     '<div class="sub">' + idLine(p) + (t.location ? ' · ' + esc(t.location) : '') + '</div>' +
-                    rcAssignmentCell(p)
+                    crmAssignmentCell(p)
                   : t.name ? '<div class="name">' + esc(t.name) + '</div>' +
                     '<div class="sub warn-text">no profile' + (t.location ? ' · ' + esc(t.location) : '') + '</div>'
                   : '<span class="sub">' + esc(t.location || '—') + '</span>') + '</td>' +
@@ -4378,7 +4384,7 @@
   var CONNECT_CONFIDENT = 0.88;
 
   /* ---------- who is not fully attached ----------
-     A person is only whole when three systems agree about them: RC supplies the
+     A person is only whole when three systems agree about them: CRM supplies the
      profile, the PLX workbook supplies the site and shift, and the WFM timeclock
      id is what every on-premise pull and every attendance row is keyed on.
 
@@ -6814,7 +6820,7 @@
   /* ---------- telling the reconciliation what is already in hand ----------
      The reconciliation is a crosscheck of two overnight exports, so it only
      ever knows what those two systems knew this morning. An assignment somebody
-     decided to end TODAY is invisible to it until the task is worked, RC is
+     decided to end TODAY is invisible to it until the task is worked, CRM is
      updated and tomorrow's export lands -- which is a whole day of the tool
      telling a supervisor to end somebody who is already on the list to be
      ended, and a whole day of somebody doing it a second time.
@@ -7945,7 +7951,7 @@
     });
   }
   /* Some dispositions are not just a note about today, they are a job for
-     somebody: an assignment that has to be ended in RC and Beeline. Noticing it
+     somebody: an assignment that has to be ended in CRM and Beeline. Noticing it
      on the floor and recording it should not depend on the person also
      remembering to raise it somewhere else.
 

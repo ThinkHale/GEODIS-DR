@@ -56,7 +56,7 @@ const bucket = admin.storage().bucket();
 const RAW_PATH = {
   beeline: 'raw/beeline-latest.xlsx',
   crm: 'raw/crm-latest.xlsx',
-  rcended: 'raw/rcended-latest.xlsx'   // optional RC "Ended Assignments" report
+  rcended: 'raw/rcended-latest.xlsx'   // the retired RC "Ended Assignments" report (ends now come from the CRM ledger)
 };
 /* Who has dropped off the CRM actives file, and the day each was first missing.
    The CRM view has no "ended" counterpart, so this is built by comparing each
@@ -161,8 +161,8 @@ const COLLECTIONS = {
                   fields: { email: 'str', uid: 'str', name: 'str', role: 'str', enabled: 'bool',
                             markets: 'list', createdAt: 'str', lastSeenAt: 'str' } },
   /* App-level settings an admin owns. Keyed by a stable id so they upsert like
-     any other collection -- currently the RC (Salesforce) base URL, which turns
-     a stored record id into a link somebody can click. */
+     any other collection -- app settings such as the IL PTO tracker link and the attendance
+     policy.  */
   /* A timeclock id joined to a badge by hand, for people the reports spell
      differently. Keyed by the WFM id, so re-linking replaces rather than stacks. */
   timeclockLinks:{ path: 'admin/timeclock-links.json',   responseKey: 'timeclockLinks',
@@ -206,7 +206,7 @@ Object.keys(COLLECTIONS).forEach(k => { COLLECTIONS[k].name = k; });
      users       'roles'  -- a manager staffs their team; the specific change is
                             checked again against canGrant() below, because the
                             permission only says they may open the door.
-     appConfig   'admin'  -- the RC base URL and the domain allowlist.
+     appConfig   'admin'  -- app settings and the domain allowlist.
      locations   'admin'
      shiftTypes  'admin' */
 const COLLECTION_WRITE = {
@@ -3305,7 +3305,7 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY] }, a
         empNumber: r.empNumber || '',
         contactId: r.contactId || '',
         assignmentId: r.assignmentId || '',
-        // RC holds the associate's number, captured at placement. Carried on the
+        // CRM holds the associate's number, captured at placement. Carried on the
         // snapshot so a profile has one without anybody re-keying a sheet; what
         // counts as dialable is decided once, in contacts-core.js.
         phone: r.phone || '',

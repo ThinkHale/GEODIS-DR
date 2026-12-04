@@ -272,8 +272,8 @@ body.suite-readonly .note-input{pointer-events:none;background:#f7f8fa;color:var
 .settings-note{font-size:12px;color:var(--suite-muted)}
 
 /* ---- links into RC ---- */
-.rc-link{font:600 10.5px 'Barlow Semi Condensed';text-transform:uppercase;letter-spacing:.3px;color:var(--suite-blue);text-decoration:none;border:1px solid #cfdcf0;background:#f2f6fd;border-radius:20px;padding:3px 9px;white-space:nowrap}
-.rc-link:hover{background:#e4edfb;text-decoration:none}
+.crm-link{font:600 10.5px 'Barlow Semi Condensed';text-transform:uppercase;letter-spacing:.3px;color:var(--suite-blue);text-decoration:none;border:1px solid #cfdcf0;background:#f2f6fd;border-radius:20px;padding:3px 9px;white-space:nowrap}
+.crm-link:hover{background:#e4edfb;text-decoration:none}
 
 /* ---- on-premise rows with no profile ---- */
 .cov-unlinked p{margin:6px 0 10px;font-size:12.5px;color:#8a5a10}

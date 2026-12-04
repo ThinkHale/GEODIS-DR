@@ -65,7 +65,7 @@
       endReason: [/end reason/i, /termination reason/i, /^reason$/i],
       // RC person-level id, shown as the "Employee #" column.
       emp: [/legacy contact id/i, /contact id/i, /employee number/i, /employee\s*#/i, /associate number/i],
-      /* The associate's number. RC is the system that actually holds it -- it is
+      /* The associate's number. CRM is the system that actually holds it -- it is
          captured at placement -- so an assignment export is the one file that
          reliably carries a number for everybody, which is why it is read here
          rather than left to a workbook somebody maintains by hand.
@@ -109,7 +109,7 @@
   };
 
   /* Kept for callers that still pass it, but no longer a similarity cut-off.
-     Treating an "End in RC" row and an active Beeline row as the SAME person
+     Treating an "End in CRM" row and an active Beeline row as the SAME person
      under a re-issued badge now needs the same first AND last name exactly (or
      the same Employee Number) -- see samePersonForBadgeChange(). A fuzzy score
      of 0.90 paired Jose Hernandez with Josue Hernandez and hid a real new hire. */
@@ -151,7 +151,7 @@
       aoa: aoa, headerRow: headerRow, headers: headers,
       activeOnly: true, selectedRegions: null
     };
-    // RC record ids, found by value shape rather than header text.
+    // CRM record ids, found by value shape rather than header text.
     var ids = detectRecordIdCols(aoa, headerRow);
     st.contactIdCol = ids.contactIdCol;
     st.assignmentIdCol = ids.assignmentIdCol;
@@ -681,26 +681,19 @@
   }
 
   /* ---------- indexing ---------- */
-  /* ---------- RC record ids ----------
-     RC is Salesforce, so every record has an 18-character id, and that is what a
-     deep link needs. Rather than guess what the export calls the columns, find
-     them by the SHAPE of the values: a Salesforce id is 15 or 18 alphanumeric
-     characters starting with a letter, which nothing else in this export looks
-     like. The header then only has to say WHICH id it is.
-
-     Header-first detection would break the moment somebody renames a column, and
-     "Assignment ID" already means the badge here. */
-  /* A Salesforce id is 15 or 18 alphanumeric characters. It begins with a
-     three-character object prefix that is usually numeric -- 003 for a Contact,
-     a0X for a custom object -- so it must NOT be required to start with a
-     letter. It must contain at least one letter though, which is what keeps a
-     long numeric code from qualifying. */
-  var SF_ID = /^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/;
-  function looksLikeSfId(v) {
-    var s = String(v == null ? '' : v).trim();
-    if (s.length !== 15 && s.length !== 18) return false;
-    if (!SF_ID.test(s)) return false;
-    return /[a-zA-Z]/.test(s);
+  /* ---------- CRM record ids ----------
+     The CRM export (the crm-reports job, `id_columns: true`) ends with two
+     columns of Dynamics record ids: "CRM Assignment Id" and "CRM Employee Id".
+     A record id is a GUID, which nothing else in the export looks like, so the
+     columns are found by the SHAPE of their values and the header only has to
+     say which id it is. A file without them simply has no links. */
+  var CRM_ID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
+  function looksLikeCrmId(v) {
+    return CRM_ID.test(String(v == null ? '' : v).trim());
+  }
+  function cleanCrmId(v) {
+    var s = String(v == null ? '' : v).trim().replace(/^\{|\}$/g, '').toLowerCase();
+    return looksLikeCrmId(s) ? s : '';
   }
   function detectRecordIdCols(aoa, headerRow) {
     var headers = (aoa[headerRow] || []).map(function (h) { return String(h == null ? '' : h).trim(); });
@@ -714,16 +707,13 @@
       // Three is enough to be confident, and every sampled value has to qualify,
       // so a column of mixed text never passes on the strength of a few rows.
       if (vals.length < 3) return;
-      if (!vals.every(looksLikeSfId)) return;
+      if (!vals.every(looksLikeCrmId)) return;
       candidates.push({ i: i, header: h });
     });
     candidates.forEach(function (c) {
       var h = c.header.toLowerCase();
-      // "Legacy Contact ID" is an older, different identifier already used as the
-      // employee number, so it must never be taken for the record id.
-      if (/legacy/.test(h)) return;
       if (out.assignmentIdCol === -1 && /assignment/.test(h)) out.assignmentIdCol = c.i;
-      else if (out.contactIdCol === -1 && /(person|contact|associate|candidate|placed)/.test(h)) out.contactIdCol = c.i;
+      else if (out.contactIdCol === -1 && /(employee|person|contact|associate|candidate)/.test(h)) out.contactIdCol = c.i;
     });
     // A single unlabelled id column is far more likely the assignment, since that
     // is the row this export is about.
@@ -731,6 +721,16 @@
       out.assignmentIdCol = candidates[0].i;
     }
     return out;
+  }
+
+  /* A record's page in CRM (Dynamics CRM 2013 on crm.employbridge.net), the
+     same address BranchSuite opens: an assignment is cda_assignment, a person
+     is cda_employee. '' without a valid id, so nothing renders a broken link. */
+  var CRM_BASE = 'https://crm.employbridge.net';
+  function crmRecordUrl(entity, id) {
+    var guid = cleanCrmId(id);
+    if (!guid || !/^[a-z_]+$/.test(String(entity || ''))) return '';
+    return CRM_BASE + '/main.aspx?etn=' + entity + '&pagetype=entityrecord&id=' + encodeURIComponent('{' + guid + '}');
   }
 
   function indexSide(st) {
@@ -755,13 +755,13 @@
       else map.set(badge, {
         name: name, region: region, start: start, count: 1,
         city: acct ? acct.city : '', cityKey: acct ? acct.cityKey : '', emp: emp, phone: phone,
-        contactId: st.contactIdCol !== -1 && row[st.contactIdCol] != null ? String(row[st.contactIdCol]).trim() : '',
-        assignmentId: st.assignmentIdCol !== -1 && row[st.assignmentIdCol] != null ? String(row[st.assignmentIdCol]).trim() : ''
+        contactId: st.contactIdCol !== -1 ? cleanCrmId(row[st.contactIdCol]) : '',
+        assignmentId: st.assignmentIdCol !== -1 ? cleanCrmId(row[st.assignmentIdCol]) : ''
       });
     });
     return { map: map, dups: dups };
   }
-  /* Learn cityKey -> Beeline market from badges present in BOTH systems, so RC-only
+  /* Learn cityKey -> Beeline market from badges present in BOTH systems, so CRM-only
      rows (which carry no market) can be labeled with the same market names Beeline
      uses. Majority vote per city tolerates the odd mis-tagged row. */
   function learnCityMarkets(crmSt, beeFull) {
@@ -788,10 +788,10 @@
     });
     return map;
   }
-  /* Index the optional RC "Ended Assignments" report (people ended in RC within
+  /* Index the optional RC "Ended Assignments" report (people ended in CRM within
      whatever window the report is generated for -- 30, 90 days, etc.) by badge and
      by normalized name, keeping the most recent end per person. Used to reclassify
-     "Beeline Active / No RC Data" rows to "End in Beeline" when the person was
+     "Beeline Active / No CRM Data" rows to "End in Beeline" when the person was
      recently terminated in RC. */
   function buildEndedIndex(endedSt) {
     var byBadge = {}, byName = {};
@@ -873,7 +873,7 @@
   function reconcile(beeSt, crmSt, endedSt) {
     var bi = indexSide(beeSt), ci = indexSide(crmSt);
     var beeFull = buildFullBeelineLookup(beeSt);
-    // Map each RC location to the Beeline market name, learned from shared badges.
+    // Map each CRM location to the Beeline market name, learned from shared badges.
     var cityMarkets = learnCityMarkets(crmSt, beeFull);
     var endedIndex = asEndedIndex(endedSt);   // who ended: a sheet, the ledger, or both
     var all = new Set(Array.from(bi.map.keys()).concat(Array.from(ci.map.keys())));
@@ -883,7 +883,7 @@
       var status = 'matched';
       if (inCrm && !inBee) status = 'onlyCrm'; else if (inBee && !inCrm) status = 'onlyBee';
       // Market: Beeline is authoritative when the badge is active there; otherwise
-      // infer it from the RC account location. Locations we can't learn a market
+      // infer it from the CRM account location. Locations we can't learn a market
       // for (no active Beeline worker there) go into a single "Other" bucket, with
       // the raw location kept in marketRaw so they can be triaged later.
       var crmRec = inCrm ? ci.map.get(badge) : null;
@@ -902,9 +902,9 @@
       records.push({
         badge: badge,
         empNumber: crmRec ? (crmRec.emp || '') : '',
-        // Straight off the RC assignment row, unvalidated -- see indexSide().
+        // Straight off the CRM assignment row, unvalidated -- see indexSide().
         phone: crmRec ? (crmRec.phone || '') : '',
-        // RC record ids, for deep links. Only ever present for a badge RC knows.
+        // CRM record ids, for links into CRM. Only ever present for a badge CRM knows.
         contactId: crmRec ? (crmRec.contactId || '') : '',
         assignmentId: crmRec ? (crmRec.assignmentId || '') : '',
         crmName: inCrm ? ci.map.get(badge).name : '',
@@ -991,7 +991,7 @@
       });
     }
 
-    /* Ended-report cross-reference: a "Beeline Active / No RC Data" person who
+    /* Ended-report cross-reference: a "Beeline Active / No CRM Data" person who
        appears in the RC "Ended" report was recently terminated in RC, so the real
        action is to END them in Beeline. Match by badge first, then exact name. */
     if (endedIndex.has) {
@@ -1057,7 +1057,8 @@
     normBadge: normBadge,
     isActive: isActive,
     regionOf: regionOf,
-    looksLikeSfId: looksLikeSfId,
+    looksLikeCrmId: looksLikeCrmId,
+    crmRecordUrl: crmRecordUrl,
     detectRecordIdCols: detectRecordIdCols,
     buildingOf: buildingOf,
     BUILDING_MARKETS: BUILDING_MARKETS,

@@ -57,7 +57,7 @@ const SUITES = [
   { file: 'point-policy.test.js', name: 'attendance point scale (import == manual)', dom: false },
   { file: 'contacts.test.js', name: 'associate phone numbers', dom: false },
   { file: 'timeclock-link.test.js', name: 'connecting a timeclock id to a profile', dom: false },
-  { file: 'rc-links.test.js', name: 'RC record ids for deep links', dom: false },
+  { file: 'crm-links.test.js', name: 'links into CRM from the record ids on the export (DOM)', dom: true },
   { file: 'crm-export.test.js', name: 'the Dynamics CRM actives view in place of the RC export', dom: false },
   { file: 'crm-ended.test.js', name: 'ends read from who dropped off the CRM actives file', dom: false },
   { file: 'badge-change.test.js', name: 'a badge change needs the same person, not a similar name', dom: false },

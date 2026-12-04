@@ -1,12 +1,12 @@
 /* GEODIS Management Suite -- associate spine.
  *
- * Every module in the suite hangs off ONE roster, and that roster is the RC /
+ * Every module in the suite hangs off ONE roster, and that roster is the CRM /
  * Beeline assignment snapshot that already lands each morning. There is no
  * second list of people to maintain: a profile exists because an assignment
  * exists, and its status is that assignment's status.
  *
  * Badge is the primary key throughout. It is already the join between Beeline
- * and RC, and it is what the timeclock and attendance reports key on too.
+ * and CRM, and it is what the timeclock and attendance reports key on too.
  *
  * Attendance, time off, performance, and requisitions live in shared server
  * collections (see functions/index.js) rather than in localStorage, so every
@@ -167,7 +167,7 @@
 
        - an end date from the RC "Ended Assignments" report, or
        - an action of endCrm  (Beeline shows the assignment non-active), or
-       - an action of endBeeline (RC ended them; Beeline is the stale side).
+       - an action of endBeeline (CRM ended them; Beeline is the stale side).
 
      Everything else is Active. Note this is the assignment's status, not a
      recommendation: endCrm/endBeeline mean the work already ended somewhere and
@@ -190,7 +190,7 @@
     return {
       badge: badge,
       empNumber: '',
-      // RC (Salesforce) record ids, for deep links. Empty when RC has no record.
+      // CRM record ids (assignment, employee), for links into CRM. Empty when the export has none.
       contactId: '',
       assignmentId: '',
       name: name,
@@ -221,7 +221,7 @@
       transitionAssociate: false, transitionPtoInitial: 0, transitionPtoBalance: 0,
       shift: '', shiftBuilding: '', shiftHours: '', shiftSource: '',
       phone: '', phoneSource: '', phoneUpdatedAt: '',
-      // The number as the RC assignment export wrote it, before validation.
+      // The number as the CRM assignment export wrote it, before validation.
       rcPhone: '',
       /* The WFM id, "80-JALCAL5986". Note this is NOT empNumber: the PLX
          workbook heads its column "EID", but that column is the timeclock id,
@@ -243,7 +243,7 @@
       var name = r.person || r.crmName || r.beeName || '';
       var p = blankProfile(badge, name);
       p.empNumber = r.empNumber || '';
-      // RC (Salesforce) record ids, for deep links. Empty when RC has no record.
+      // CRM record ids (assignment, employee), for links into CRM. Empty when the export has none.
       p.contactId = r.contactId || '';
       p.assignmentId = r.assignmentId || '';
       p.altName = r.altName || '';
@@ -265,7 +265,7 @@
       p.beeStart = r.beeStart || null;
       p.endDate = r.endDate || null;
       p.endReason = r.endReason || '';
-      /* Off the RC assignment row. Kept raw and unjudged here -- whether it is a
+      /* Off the CRM assignment row. Kept raw and unjudged here -- whether it is a
          dialable number is decided below, by the one function that decides that
          for every source. */
       p.rcPhone = r.phone || '';
@@ -273,7 +273,7 @@
     });
 
     /* Shift tags come from the PLX workbook and are keyed by WFM EID or name --
-       never by badge, because the EID and the RC/Beeline badge are separate
+       never by badge, because the EID and the CRM/Beeline badge are separate
        namespaces with no overlap. The caller supplies the name-key function
        (ScheduleCore.rosterKey) so this file need not know about that module.
        A name carrying two different shifts is poisoned rather than guessed at. */
@@ -465,14 +465,14 @@
            answer about one known person -- typed in, or harvested and then
            linked -- so it wins outright.
 
-           RC comes next. It is keyed by badge by construction, which makes it
+           CRM comes next. It is keyed by badge by construction, which makes it
            stronger than the last case even though nobody here chose it.
 
            A stored record reached only by EID or name is last. Two people share
            a name often enough that it is the weakest join in the tool, and
            ringing the wrong person is the failure worth avoiding.
 
-         RC is read through the same validator as everything else, so a blank,
+         CRM is read through the same validator as everything else, so a blank,
          a placeholder or a truncated column yields no number rather than a
          number that reaches nobody. */
       var stored = stores.phoneOf ? stores.phoneOf(p) : null;

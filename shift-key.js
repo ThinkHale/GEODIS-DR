@@ -12,7 +12,7 @@
  * that says which shifts a building runs and when they are.
  *
  * IMPORTANT -- the EID is not a badge. WFM EIDs look like "80-LGRACH3897" while
- * the RC/Beeline roster is keyed by numeric badges like "215005". They are
+ * the CRM/Beeline roster is keyed by numeric badges like "215005". They are
  * separate namespaces with no overlap, so a shift record carries BOTH its EID
  * (which matches the on-premise report directly) and a name key (which is the
  * only bridge to a roster profile). See rosterKey() in schedule-core.js.

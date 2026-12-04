@@ -222,8 +222,11 @@ number RC called Legacy Contact ID), `Start Date`, and `Company` (the
 `GEODIS/Beeline/<site>/<city>/<building>` path RC called Account). The view has no
 status column, so it must stay filtered to active assignments. A mobile-phone
 column (any header with "mobile", "cell" or "phone" in it) is read as the
-associate's number. The view carries no record ids, so the "RC profile" links
-stay hidden.
+associate's number. The crm-reports job ends the file with two more columns, `CRM Assignment Id` and
+`CRM Employee Id` (`id_columns: true` on this report in its config.yaml). They
+are found by their GUID shape and become the "Open in CRM" links on profiles and
+tasks (`https://crm.employbridge.net/main.aspx?etn=cda_assignment|cda_employee&pagetype=entityrecord&id={...}`).
+A file without them still works; it just has no links.
 
 A file with fewer than 60% of the people in the stored one is refused with a `409`
 and nothing is overwritten: CRM sometimes returns part of a view, and a short file

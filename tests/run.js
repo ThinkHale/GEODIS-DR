@@ -60,6 +60,7 @@ const SUITES = [
   { file: 'rc-links.test.js', name: 'RC record ids for deep links', dom: false },
   { file: 'crm-export.test.js', name: 'the Dynamics CRM actives view in place of the RC export', dom: false },
   { file: 'crm-ended.test.js', name: 'ends read from who dropped off the CRM actives file', dom: false },
+  { file: 'badge-change.test.js', name: 'a badge change needs the same person, not a similar name', dom: false },
   { file: 'derived-schedule.test.js', name: 'schedule derived from the workbook', dom: false },
   { file: 'schedule-source.test.js', name: 'which schedule the floor is measured against (DOM)', dom: true },
   { file: 'report-pairing.test.js', name: 'pairing the two WFM reports', dom: false },

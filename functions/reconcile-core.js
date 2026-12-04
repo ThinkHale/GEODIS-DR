@@ -108,9 +108,12 @@
     checkRegion: { cls: 'neutral', k: 'Check Region' }
   };
 
-  // Confidence rule for treating an "End in RC" row and an active Beeline row as
-  // the SAME person under a re-issued badge (rehire / reassignment).
-  var BADGE_CHANGE_NAME_THRESHOLD = 0.90;
+  /* Kept for callers that still pass it, but no longer a similarity cut-off.
+     Treating an "End in RC" row and an active Beeline row as the SAME person
+     under a re-issued badge now needs the same first AND last name exactly (or
+     the same Employee Number) -- see samePersonForBadgeChange(). A fuzzy score
+     of 0.90 paired Jose Hernandez with Josue Hernandez and hid a real new hire. */
+  var BADGE_CHANGE_NAME_THRESHOLD = 1;
 
   /* ---------- header / column detection ---------- */
   function detectHeaderRow(aoa) {
@@ -545,24 +548,85 @@
     if (sameDay(crmRec.crmStart, beeRec.beeStart)) return true;
     return false;
   }
+  /* A name reduced to the first and last names it could be read as, for an
+     EXACT comparison. Lower case, accents and punctuation dropped, and Jr / Sr /
+     II-style suffixes ignored. "Hernandez, Jose" reads its surname from before
+     the comma; "Jose Maria Hernandez" may have a middle name or a two-word
+     surname, so every split after the first word is offered ("jose|maria
+     hernandez" and "jose|hernandez"). Two names are the same person's when they
+     share one of these keys -- the first name and the last name both exact --
+     so a missing middle name still matches but Jose never matches Josue. */
+  var NAME_SUFFIXES = { jr: 1, sr: 1, ii: 1, iii: 1, iv: 1 };
+  function nameTokens(s) {
+    var t = String(s == null ? '' : s);
+    if (typeof t.normalize === 'function') t = t.normalize('NFD').replace(/[̀-ͯ]/g, '');
+    t = t.toLowerCase().replace(/['’`]/g, '').replace(/[^a-z\s]/g, ' ');
+    return t.split(/\s+/).filter(function (tok) { return tok && !NAME_SUFFIXES[tok]; });
+  }
+  function firstLastKeys(s) {
+    var raw = String(s == null ? '' : s), keys = [];
+    var comma = raw.indexOf(',');
+    if (comma !== -1) {
+      var surname = nameTokens(raw.slice(0, comma)), given = nameTokens(raw.slice(comma + 1));
+      if (surname.length && given.length) keys.push(given[0] + '|' + surname.join(' '));
+      return keys;
+    }
+    var tokens = nameTokens(raw);
+    for (var k = 1; k < tokens.length; k++) keys.push(tokens[0] + '|' + tokens.slice(k).join(' '));
+    return keys;
+  }
+  function sameFirstLastName(a, b) {
+    var ka = firstLastKeys(a), kb = firstLastKeys(b);
+    if (!ka.length || !kb.length) return false;
+    for (var i = 0; i < ka.length; i++) if (kb.indexOf(ka[i]) !== -1) return true;
+    // The same words in another order ("Reed Ava" for "Ava Reed") are the same
+    // name written surname-first without a comma; every word must still agree.
+    var sa = nameTokens(String(a).replace(/,/g, ' ')).sort().join(' ');
+    var sb = nameTokens(String(b).replace(/,/g, ' ')).sort().join(' ');
+    return sa !== '' && sa.indexOf(' ') !== -1 && sa === sb;
+  }
+  /* Is this the same person? A shared Employee Number settles it either way
+     when both sides carry one. Otherwise the first and last names must match
+     exactly; a near miss is two people, and both rows stay on the report. */
+  function samePersonForBadgeChange(crmRec, beeRec) {
+    var ec = String((crmRec && crmRec.empNumber) || '').trim();
+    var eb = String((beeRec && beeRec.empNumber) || '').trim();
+    if (ec && eb) return ec === eb ? 'eid' : '';
+    return sameFirstLastName(crmRec && crmRec.crmName, beeRec && beeRec.beeName) ? 'name' : '';
+  }
   /* Greedy 1:1 pairing of onlyCrm records (CRM has an outdated badge) to active
-     onlyBee records (same person under a new badge). Returns [{crm, bee, score}]. */
-  function matchBadgeChanges(crmRecs, beeRecs, threshold) {
-    threshold = threshold || BADGE_CHANGE_NAME_THRESHOLD;
+     onlyBee records (same person under a new badge). Returns [{crm, bee, score, via}].
+     `threshold` is ignored: the rule is exact, not a score. */
+  function matchBadgeChanges(crmRecs, beeRecs) {
     var pairs = [];
     crmRecs.forEach(function (c) {
       beeRecs.forEach(function (b) {
         if (c.badge === b.badge) return;
-        var score = nameSimilarity(c.crmName, b.beeName);
-        if (score >= threshold && badgeChangeCorroborated(c, b)) {
-          pairs.push({ crm: c, bee: b, score: score });
+        var via = samePersonForBadgeChange(c, b);
+        if (via && badgeChangeCorroborated(c, b)) {
+          pairs.push({ crm: c, bee: b, score: 1, via: via });
         }
       });
     });
-    pairs.sort(function (a, b) { return b.score - a.score; });
+    /* An Employee Number pairing is settled first. A name pairing only stands
+       when it is the ONLY candidate on both sides: two Maria Garcias are not
+       evidence that either one changed badge, so neither is merged. */
     var usedCrm = {}, usedBee = {}, result = [];
-    pairs.forEach(function (p) {
+    pairs.filter(function (p) { return p.via === 'eid'; }).forEach(function (p) {
       if (usedCrm[p.crm.badge] || usedBee[p.bee.badge]) return;
+      usedCrm[p.crm.badge] = 1; usedBee[p.bee.badge] = 1;
+      result.push(p);
+    });
+    var byName = pairs.filter(function (p) {
+      return p.via === 'name' && !usedCrm[p.crm.badge] && !usedBee[p.bee.badge];
+    });
+    var crmCount = {}, beeCount = {};
+    byName.forEach(function (p) {
+      crmCount[p.crm.badge] = (crmCount[p.crm.badge] || 0) + 1;
+      beeCount[p.bee.badge] = (beeCount[p.bee.badge] || 0) + 1;
+    });
+    byName.forEach(function (p) {
+      if (crmCount[p.crm.badge] !== 1 || beeCount[p.bee.badge] !== 1) return;
       usedCrm[p.crm.badge] = 1; usedBee[p.bee.badge] = 1;
       result.push(p);
     });
@@ -916,7 +980,8 @@
         (b.beeStart ? (', started ' + fmtDate(b.beeStart)) : '') +
         ', but CRM still has badge ' + c.badge +
         (oldFull && oldFull.end ? (' which expired in Beeline ' + fmtDate(oldFull.end)) : '') +
-        '. Same person (' + Math.round(p.score * 100) + '% name match) — update the badge in CRM from ' +
+        '. Same person (' + (p.via === 'eid' ? 'same Employee Number' : 'first and last name match exactly') +
+        ') — update the badge in CRM from ' +
         c.badge + ' to ' + b.badge + '.';
       mergedBeeBadges[b.badge] = 1;
     });
@@ -1012,6 +1077,9 @@
     matchUnbadgedToOnlyBee: matchUnbadgedToOnlyBee,
     BADGE_CHANGE_NAME_THRESHOLD: BADGE_CHANGE_NAME_THRESHOLD,
     matchBadgeChanges: matchBadgeChanges,
+    firstLastKeys: firstLastKeys,
+    sameFirstLastName: sameFirstLastName,
+    samePersonForBadgeChange: samePersonForBadgeChange,
     parseCrmAccount: parseCrmAccount,
     learnCityMarkets: learnCityMarkets,
     buildEndedIndex: buildEndedIndex,

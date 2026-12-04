@@ -101,7 +101,8 @@ const fetchStub = async (u, o) => { fetched = { u, o }; return { ok: true, statu
 // here it only has to exist so the module evaluates.
 const Intake = require('../form-intake.js');
 const AttendanceImport = require('../functions/attendance-import.js');
-const rosterProfiles = async () => [];
+let roster = [];
+const rosterProfiles = async () => roster;
 const Contacts = require('../contacts-core.js');
 
 const built = new Function(
@@ -136,6 +137,8 @@ const push = (body, key) => call(handlePlx, {
 });
 const reqs = () => { try { return JSON.parse(files[COLLECTIONS.requisitions.path]); } catch (e) { return []; } };
 const shifts = () => { try { return JSON.parse(files[COLLECTIONS.shifts.path]); } catch (e) { return []; } };
+const keyRows = () => { try { return JSON.parse(files[COLLECTIONS.shiftKey.path]); } catch (e) { return []; } };
+const events = () => { try { return JSON.parse(files[COLLECTIONS.attendance.path]); } catch (e) { return []; } };
 
 (async () => {
   t('no sync key rejected', (await push({ fileBase64: 'x' }, '')).code === 401);
@@ -281,6 +284,58 @@ const shifts = () => { try { return JSON.parse(files[COLLECTIONS.shifts.path]); 
   t('but no longer counts as the workbook\'s', reqs().find(x => x.id === 'REQ-112976').source === '');
   t('the sync says what it ignored', r.body.sync.warnings.some(w => /GIG/.test(w) && /112975/.test(w)));
   t('the real orders are untouched', reqs().find(x => x.id === 'REQ-110150').status !== 'Closed');
+
+  console.log('— a closed order back on the tab is open again —');
+  {
+    const l = reqs();
+    const back = l.find(x => x.id === 'REQ-110150');
+    back.status = 'Closed';
+    const other = l.find(x => x.id === 'REQ-110426');
+    if (other) other.status = 'On Hold';
+    files[COLLECTIONS.requisitions.path] = JSON.stringify(l);
+    await push({ fileBase64: makeBook() });
+    t('the sync\'s own Closed is undone when the order returns', reqs().find(x => x.id === 'REQ-110150').status !== 'Closed');
+    t('a status somebody set by hand stays', !other || reqs().find(x => x.id === 'REQ-110426').status === 'On Hold');
+  }
+
+  console.log('— the automated push writes the Geodis Key and attendance, like an upload —');
+  /* After a data reset these only came back when somebody uploaded the file in
+     the browser. The scheduled push now writes them too. */
+  files = {};
+  roster = [{ badge: '215005', name: 'Grachen, Luz', market: 'Chicago' }];
+  r = await push({ fileBase64: makeBook(), fileName: 'PLX - Geodis Spreadsheet.xlsx' });
+  t('accepted', r.code === 200);
+  t('the Key is stored (shifts/key.json)', COLLECTIONS.shiftKey.path === 'shifts/key.json' && keyRows().length === 1);
+  t('in the shape the browser import writes', (() => {
+    const k = keyRows()[0], want = SK.toKeyRecords(SK.parseShiftKey([
+      ['', '', '', '', '', '', '', 'Building', 'Job Title', 'Account Name', 'Account Num', 'Beeline Shift', 'Shift', 'Schedule', 'Rate', 'Supervisor'],
+      ['', '', '', '', '', '', '', '1502', 'OPR2', 'CCM', '18845', '1', '1st', '6am-2:30pm Mon-Fri', '$19', 'P']]))[0];
+    return k.id === want.id && k.building === '1502' && k.shift === '1st' && k.account === want.account &&
+      k.hours === want.hours && k.source === 'PLX workbook' && k.workbookMarket === undefined;
+  })());
+  t('attendance events are stored', events().length > 0);
+  t('with the Current Points opening balance', events().some(x => x.type === 'Opening Balance' &&
+    x.badge === '215005' && x.points === 2));
+  t('and the push says so', r.body.attendance && r.body.attendance.adjustments === 1 && r.body.sync.attendance.matched >= 1);
+
+  // A hand-set hours override outlives the next push, and reaches the shift tag.
+  let kr = keyRows();
+  kr[0].hoursOverride = '7am-3:30pm Mon-Fri'; kr[0].hoursSetBy = 'Cody'; kr[0].hoursSetAt = '2026-09-01';
+  kr.push({ id: 'SK-4805-1-1st', building: '4805', shift: '1st', source: 'PLX workbook', workbookMarket: 'Seattle' });
+  files[COLLECTIONS.shiftKey.path] = JSON.stringify(kr);
+  // Somebody logged an occurrence by hand; the import must not touch it.
+  files[COLLECTIONS.attendance.path] = JSON.stringify(events().concat([{ id: 'AT-HAND-1', badge: '215005', type: 'Late', points: 0.5 }]));
+  await push({ fileBase64: makeBook() });
+  kr = keyRows();
+  const k1 = kr.find(x => x.building === '1502');
+  t('a hand override survives the push', k1.hoursOverride === '7am-3:30pm Mon-Fri' && k1.hoursSetBy === 'Cody');
+  t('and the Key row is not doubled', kr.filter(x => x.building === '1502').length === 1);
+  t('the shift tag uses the hand hours, as the browser import does',
+    shifts().find(x => x.eid === '80-LGRACH3897').hours === '7am-3:30pm Mon-Fri');
+  t('another market\'s Key rows are left alone', kr.some(x => x.workbookMarket === 'Seattle'));
+  t('a hand-logged occurrence is left alone', events().some(x => x.id === 'AT-HAND-1'));
+  t('the opening balance is replaced, not stacked', events().filter(x => x.type === 'Opening Balance').length === 1);
+  roster = [];
 
   console.log('— the workbook emailed in, through Power Automate —');
   const book = makeBook();

@@ -442,5 +442,43 @@ t('an unmatched candidate stays unmatched rather than being guessed by name',
   cands['Isaiah Montoya'].badge === undefined);
 t('an empty roster is a no-op', Q.linkRoster(linked.reqs, new Map()).length === 3);
 
+console.log('— workbook-only orders: only open ones, each in its market —');
+/* The Reqs tab carries no status; the sync writes Open, a person writes
+   Filled, and an order that leaves the tab is marked Closed and kept as
+   history. Those closed orders used to count as open seats in every market. */
+{
+  const locs = [{ code: '1500', name: 'Lindt', market: 'Chicago' }, { code: '4805', name: 'Auburn', market: 'Seattle' }];
+  const recs = [
+    { id: 'REQ-1', source: 'PLX workbook', building: '1500', openings: 2, status: 'Open' },
+    { id: 'REQ-2', source: 'PLX workbook', building: '1500', openings: 300, status: 'Closed' },
+    { id: 'REQ-3', source: 'PLX workbook', building: '1500', openings: 6, status: 'Filled', filled: 6 },
+    { id: 'REQ-4', source: 'PLX workbook', building: '1500', openings: 9, status: 'Cancelled' },
+    { id: 'REQ-5', source: 'PLX workbook', building: '9999', openings: 3, status: 'Open' },
+    { id: 'REQ-6', source: 'PLX workbook', building: '4805 - Auburn', openings: 1, status: 'open ' },
+    { id: 'REQ-7', source: 'PLX workbook', building: '7777', openings: 1, status: 'Open', workbookMarket: 'St. Louis' },
+    { id: 'REQ-8', source: 'PLX workbook', building: '4905', openings: 1 },
+    { id: 'HAND-9', title: 'Typed in', building: '1500', openings: 1, status: 'Open' }
+  ];
+  const b = Q.fromRecords(recs, [], locs);
+  const ids = b.workbookOnly.map(r => r.id);
+  t('Closed is not open', Q.isOpenStatus('Closed') === false && ids.indexOf('REQ-2') === -1);
+  t('nor Filled', Q.isOpenStatus('Filled') === false && ids.indexOf('REQ-3') === -1);
+  t('nor Cancelled', Q.isOpenStatus('Cancelled') === false && ids.indexOf('REQ-4') === -1);
+  t('Open is, in any case or spacing', Q.isOpenStatus(' OPEN ') && ids.indexOf('REQ-6') !== -1);
+  t('a record that never had a status has never been closed', ids.indexOf('REQ-8') !== -1);
+  t('the closed ones are counted, not lost', b.workbookClosed === 3);
+  t('the open seats are only the open orders', b.workbookOnly.reduce((n, r) => n + r.openings, 0) === 2 + 3 + 1 + 1 + 1);
+  const by = id => b.workbookOnly.find(r => r.id === id);
+  t('the building is the site, and Locations names its market', by('REQ-1').market === 'Chicago' && by('REQ-1').marketFrom === 'site');
+  t('a building written "4805 - Auburn" still reads as site 4805', by('REQ-6').market === 'Seattle');
+  t('a building filed under another region uses the building rule', by('REQ-8').market === 'Wisconsin');
+  t('another market\'s workbook places an unlisted site in that market', by('REQ-7').market === 'St. Louis' &&
+    by('REQ-7').marketFrom === 'workbook');
+  t('an order nobody can place carries market \'\' explicitly', by('REQ-5').market === '' &&
+    Object.prototype.hasOwnProperty.call(by('REQ-5'), 'market') && by('REQ-5').marketUnknownSite === '9999');
+  t('the stored record is not edited by reading it', recs[0].market === undefined);
+  t('a hand-entered order gets a market the same way', b.manual.find(r => r.id === 'HAND-9').market === 'Chicago');
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

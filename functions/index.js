@@ -122,14 +122,16 @@ const COLLECTIONS = {
   reqCandidates:{ path: 'requisitions/candidates.json',   responseKey: 'reqCandidates',
                   fields: { reqId: 'str', name: 'str', beelineId: 'str', externalId: 'str',
                             badge: 'str', jobPosition: 'str', location: 'str', status: 'str' } },
-  // Shift tags cross-referenced from the PLX workbook. Keyed by WFM EID where
-  // there is one, name otherwise -- see shift-key.js.
+  // Shift tags cross-referenced from the PLX workbook. Keyed by timeclock id (the
+  // WFM id the workbook heads "EID" -- not the CRM Employee Number the suite calls
+  // EID) where there is one, name otherwise -- see shift-key.js. The stored field
+  // keeps its old name, `eid`.
   shifts:       { path: 'shifts/assignments.json',       responseKey: 'shifts',
                   fields: { eid: 'str', nameKey: 'str', name: 'str', shift: 'str', building: 'str',
                             dept: 'str', account: 'str', hours: 'str', badge: 'str', source: 'str',
                             workbookMarket: 'str' } },
-  /* Associate phone numbers. Keyed by badge when somebody typed one in, by EID
-     or name key when harvested from a sheet -- the same shape as shift tags,
+  /* Associate phone numbers. Keyed by badge when somebody typed one in, by
+     timeclock id or name key when harvested from a sheet -- the same shape as shift tags,
      and joined onto a profile the same way. */
   contacts:     { path: 'contacts/phones.json',          responseKey: 'contacts',
                   fields: { badge: 'str', eid: 'str', nameKey: 'str', name: 'str', phone: 'str',
@@ -2113,8 +2115,14 @@ async function applyPlxWorkbook(buffer, opts) {
   if (owner.warnings) warnings.push(...owner.warnings);
 
   warnings.push(...hc.warnings, ...ShiftKey.validateAgainstKey(hc, key));
+  /* Hours somebody supplied by hand on the Geodis Key (hoursOverride) outlive an
+     import whose Key has none -- the browser's Associates import already honours
+     them, and the automated sync has to give the same answer from the same file. */
+  const existingKey = await readJsonArray(COLLECTIONS.shiftKey.path);
+  const overrides = ShiftKey.overrideIndex(existingKey);
   // Chicago's records stay untagged, exactly as before; another market's carry its name.
-  const shiftRecords = ShiftKey.toShiftRecords(hc, key).map(r => marketTag ? Object.assign({}, r, { workbookMarket: marketTag }) : r);
+  const shiftRecords = ShiftKey.toShiftRecords(hc, key, overrides)
+    .map(r => marketTag ? Object.assign({}, r, { workbookMarket: marketTag }) : r);
 
   if (shiftRecords.length) {
     /* A shift set by hand in the suite is not in the workbook, so replacing the
@@ -2147,6 +2155,32 @@ async function applyPlxWorkbook(buffer, opts) {
     warnings.push('No "<site> - HC" tabs were found, so shift tags were left as they were.');
   }
 
+  /* The Geodis Key itself, as records (shifts/key.json): which shifts each
+     building runs, for which account, on what hours. Only the browser's
+     Associates import used to write it, so after a data reset the vocabulary
+     came back only when somebody uploaded the file by hand. Written here the
+     way that import writes it: this market's Key rows are replaced, a hand
+     override keeps its hours and who set them, and another market's rows are
+     left exactly as they are. A file with no Key tab changes nothing. */
+  const keyRecords = ShiftKey.toKeyRecords(key).map(r => {
+    const manual = ShiftKey.overrideFor(overrides, r.building, r.shift, r.accountNum);
+    if (!manual) return r;
+    const prior = existingKey.filter(x => x && x.id === r.id)[0] || {};
+    return Object.assign({}, r, { hoursOverride: manual,
+      hoursSetBy: prior.hoursSetBy || '', hoursSetAt: prior.hoursSetAt || '' });
+  }).map(r => marketTag ? Object.assign({}, r, { workbookMarket: marketTag }) : r);
+  if (keyRecords.length) {
+    const keptKey = existingKey.filter(r => r && !ShiftKey.sameWorkbookMarket(r, paths.market));
+    const keyNow = new Date().toISOString();
+    const keyOut = keyRecords.map(r => Object.assign(
+      sanitizeRecord(r, COLLECTIONS.shiftKey.fields),
+      { id: String(r.id).slice(0, 64), updatedAt: keyNow }
+    )).concat(keptKey);
+    await bucket.file(COLLECTIONS.shiftKey.path).save(JSON.stringify(keyOut), {
+      contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
+    });
+  }
+
   /* Phone numbers, from any sheet that has a name column and a phone column.
      Deliberately not tied to the HC tabs: the numbers currently live in a
      tracker somebody already keeps, and a rule that reads whatever sheet
@@ -2168,7 +2202,7 @@ async function applyPlxWorkbook(buffer, opts) {
   });
   if (phones.size) {
     /* Hand-entered numbers are keyed by badge and so never collide with these,
-       which are keyed by EID or name. That is the point: somebody who typed a
+       which are keyed by timeclock id or name. That is the point: somebody who typed a
        number against a profile has said something the sheet cannot overrule. */
     const existing = await readJsonArray(COLLECTIONS.contacts.path);
     const kept = existing.filter(r => r && !phones.has(r.id));
@@ -2203,8 +2237,11 @@ async function applyPlxWorkbook(buffer, opts) {
       // both stay as whatever somebody last set here.
       clean.filled = prior && Number.isFinite(Number(prior.filled)) ? Number(prior.filled) : 0;
       const openings = Number(clean.openings) || 0;
-      clean.status = prior && prior.status ? prior.status
-        : (openings > 0 && clean.filled >= openings ? 'Filled' : 'Open');
+      /* 'Closed' is this sync's own word for "left the Reqs tab". An order that
+         is on the tab again is open again -- kept Closed, it would be a live
+         order nobody counts. Any other status is somebody's, and stays. */
+      const priorStatus = prior && prior.status && prior.status !== 'Closed' ? prior.status : '';
+      clean.status = priorStatus || (openings > 0 && clean.filled >= openings ? 'Filled' : 'Open');
       byId.set(clean.id, Object.assign({}, prior || {}, clean));
     });
     /* Ignored job types (GIG) are not open orders. One already stored from an
@@ -2239,6 +2276,15 @@ async function applyPlxWorkbook(buffer, opts) {
     });
   }
 
+  /* Attendance events and each associate's opening balance (the HC tabs'
+     "Current Points"), exactly what the browser upload writes -- now for the
+     automated push too, so a reset store refills from the next scheduled sync
+     rather than waiting for somebody to upload the file. Never fatal: the
+     stores above are already written. */
+  const attendance = await applyPlxAttendance(buffer, opts);
+  if (attendance.error) warnings.push('Attendance could not be imported: ' + attendance.error);
+  else if (attendance.skipped) warnings.push('Attendance was skipped: ' + attendance.skipped + '.');
+
   /* Kept, and compared with the upload before it. Last, and never fatal: the
      stores above are already written, and a history hiccup must not report a
      sync that worked as one that failed. */
@@ -2262,13 +2308,49 @@ async function applyPlxWorkbook(buffer, opts) {
     // null when there was nothing to compare with -- a first upload, not "no change".
     changes: history ? history.changes : null,
     unchanged: !!(history && history.unchanged),
+    // What the attendance import did with this file: its summary, or why not.
+    attendance: attendance,
     warnings: warnings.slice(0, 20)
   };
   await bucket.file(paths.meta).save(JSON.stringify(meta), {
     contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
   });
   if (marketTag) await rememberWorkbookMarket(marketTag);
-  return { ok: true, meta: meta };
+  return { ok: true, meta: meta, attendance: attendance };
+}
+
+/* The workbook's attendance: its dated occurrences (history, unscored) and one
+   "Opening Balance" per associate from Current Points, merged into
+   attendance/events.json by id so a re-import replaces rather than stacks, and
+   anything logged by hand -- which has its own ids -- is left alone. Needs the
+   roster to attach a row to a badge, so with no roster snapshot yet it is
+   skipped rather than failed. opts.redbullBuffer is the optional Redbull
+   tracker the browser can send alongside. Returns the import's summary, or
+   { skipped } / { error }. */
+async function applyPlxAttendance(buffer, opts) {
+  opts = opts || {};
+  const profiles = await rosterProfiles();
+  if (!profiles.length) return { skipped: 'no roster snapshot yet' };
+  try {
+    const byName = Intake.buildNameIndex(profiles, Sched.rosterKey);
+    const now = new Date().toISOString();
+    const built = AttendanceImport.build(buffer, opts.redbullBuffer || null, {
+      byName, rosterKey: Sched.rosterKey, asOf: now.slice(0, 10),
+      plxSource: String(opts.fileName || 'PLX - Geodis Spreadsheet.xlsx').slice(0, 200),
+      redbullSource: String(opts.redbullName || 'Redbull Attendance Tracker').slice(0, 200)
+    });
+    const existing = await readJsonArray(COLLECTIONS.attendance.path);
+    const byId = new Map(existing.map(x => [x.id, x]));
+    built.events.forEach(x => byId.set(x.id, Object.assign({}, byId.get(x.id) || {},
+      sanitizeRecord(x, COLLECTIONS.attendance.fields), { id: x.id, updatedAt: now })));
+    await bucket.file(COLLECTIONS.attendance.path).save(JSON.stringify(Array.from(byId.values())), {
+      contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
+    });
+    return built.summary;
+  } catch (err) {
+    // A bad attendance tab must not lose the shift tags already written.
+    return { error: String(err && err.message || err) };
+  }
 }
 
 /* The markets other than Chicago that have ever had a workbook, so "All markets"
@@ -2338,7 +2420,7 @@ async function handlePlx(req, res) {
     fileName: body.fileName, modifiedAt: body.modifiedAt, via: body.via, market: body.market
   });
   if (!applied.ok) { res.status(applied.status || 400).json({ ok: false, error: applied.error }); return; }
-  res.status(200).json({ ok: true, sync: applied.meta });
+  res.status(200).json({ ok: true, sync: applied.meta, attendance: applied.attendance });
 }
 
 /* ---------- seven days of the workbook ----------
@@ -2818,40 +2900,16 @@ async function handlePlxUpload(req, res) {
     return;
   }
 
-  // Shift tags and open orders, sharing the pipeline the automated push uses.
+  /* Shift tags, the Geodis Key, open orders and attendance, through the same
+     pipeline the automated push uses -- so the two cannot drift into writing
+     different things from the same file. */
   const shared = await applyPlxWorkbook(plxBuffer, {
     fileName: body.fileName, modifiedAt: body.modifiedAt, uploadedBy: String(body.uploadedBy || '').slice(0, 80),
-    market: body.market
+    market: body.market, redbullBuffer: redbullBuffer, redbullName: body.redbullName
   });
   if (!shared.ok) { res.status(shared.status || 400).json({ ok: false, error: shared.error }); return; }
 
-  // Attendance needs the roster to attach anything to a badge.
-  let attendance = { skipped: 'no roster snapshot yet' };
-  const profiles = await rosterProfiles();
-  if (profiles.length) {
-    try {
-      const byName = Intake.buildNameIndex(profiles, Sched.rosterKey);
-      const now = new Date().toISOString();
-      const built = AttendanceImport.build(plxBuffer, redbullBuffer, {
-        byName, rosterKey: Sched.rosterKey, asOf: now.slice(0, 10),
-        plxSource: String(body.fileName || 'PLX - Geodis Spreadsheet.xlsx').slice(0, 200),
-        redbullSource: String(body.redbullName || 'Redbull Attendance Tracker').slice(0, 200)
-      });
-      const existing = await readJsonArray(COLLECTIONS.attendance.path);
-      const byId = new Map(existing.map(x => [x.id, x]));
-      built.events.forEach(x => byId.set(x.id, Object.assign({}, byId.get(x.id) || {},
-        sanitizeRecord(x, COLLECTIONS.attendance.fields), { id: x.id, updatedAt: now })));
-      await bucket.file(COLLECTIONS.attendance.path).save(JSON.stringify(Array.from(byId.values())), {
-        contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
-      });
-      attendance = built.summary;
-    } catch (err) {
-      // A bad attendance tab must not lose the shift tags already written.
-      attendance = { error: String(err && err.message || err) };
-    }
-  }
-
-  res.status(200).json({ ok: true, sync: shared.meta, attendance: attendance });
+  res.status(200).json({ ok: true, sync: shared.meta, attendance: shared.attendance });
 }
 
 /* Asking for a fresh pull. The browser calls this; this calls the Power Automate

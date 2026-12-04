@@ -194,6 +194,165 @@ handles "I only have one file so far" gracefully and just waits.
 4. Click "Run a manual check instead" to confirm the fallback still works
    exactly as before.
 
+## The CRM file comes from OneDrive now, not from an RC email
+
+RC is retired. The `?type=crm` slot is fed by the Dynamics CRM view **All GEODIS
+Actives**, which the `crm-reports` job on Cody's Mac pulls every weekday at 06:30
+(GlobalProtect has to be connected, because CRM is internal only) and writes to
+OneDrive as `CRM Reports/All GEODIS Actives.xlsx`, overwriting it in place.
+
+The flow is **CRM Automation - GEODIS**, a copy of the RC flow with the email half
+replaced:
+
+1. **Trigger:** OneDrive for Business, *When a file is modified (properties only)*,
+   Folder `/CRM Reports`, Include subfolders **No** (the dated copies in `Archive/`
+   must not post).
+2. **Condition:** *Name* is equal to `All GEODIS Actives.xlsx`. Four reports land
+   in that folder each morning and only this one belongs to the suite.
+3. **Get file content** (OneDrive for Business), File = the trigger's *Id*.
+4. **HTTP** `POST …/?type=crm`, the same `x-sync-key` header as before, body:
+
+```json
+{ "fileBase64": "@{body('Get_file_content')?['$content']}" }
+```
+
+What the function reads off the view, by header: `Badge Number`, `First Name` +
+`Last Name` (falling back to `Employee`), `Employee Number` (the EID, the same
+number RC called Legacy Contact ID), `Start Date`, and `Company` (the
+`GEODIS/Beeline/<site>/<city>/<building>` path RC called Account). The view has no
+status column, so it must stay filtered to active assignments. A mobile-phone
+column (any header with "mobile", "cell" or "phone" in it) is read as the
+associate's number. The view carries no record ids, so the "RC profile" links
+stay hidden.
+
+A file with fewer than 60% of the people in the stored one is refused with a `409`
+and nothing is overwritten: CRM sometimes returns part of a view, and a short file
+would otherwise mark everybody it left out as missing from the CRM. If the drop is
+real, post the file once with `&force=1` on the URI.
+
+### Ends: who dropped off the file
+
+The CRM view lists who is active and has no counterpart for who ended. So an end
+is read from the gap between two files: every time a CRM file arrives it is
+compared with the one it is about to replace, and anybody on the old file who is
+not on the new one is written to `raw/crm-ended.json` with the day they were
+first missing. That list is what turns "active in Beeline, not in the CRM" into
+**End in Beeline**, with a reason that reads *no longer on the CRM actives list
+(dropped off between 12/7 and 12/8)*.
+
+What to know about it:
+
+- **The date is the first day missing**, not the day the assignment ended. The
+  pull runs on weekday mornings, so a Friday end shows as Monday. The reason
+  carries both ends of the gap.
+- **A row is the same row if its Assignment Number or its Badge Number is still
+  there.** Correcting a badge, keying one for the first time, or re-entering an
+  assignment under a new number does not read as an end.
+- **Somebody who comes back is taken off.** A pull that came through a few rows
+  short (too few to trip the 60% refusal above) lists those people for a day and
+  clears them when the next full file arrives. Nothing needs undoing by hand.
+- **A missed day loses nothing.** The comparison is with whatever file is stored,
+  however old; the gap in the reason is just wider.
+- **Entries are dropped after 90 days.**
+- **The first CRM file after the RC export is not compared with it.** They are
+  different reports, and everybody whose badge was keyed differently in the two
+  systems would have "ended" on the day of the switch. Ends start being read from
+  the second CRM file.
+- A ledger that cannot be read fails the upload (`500`, nothing saved) rather than
+  being rewritten from empty; the flow's retry puts it right.
+
+The response to a CRM post says what changed, which is the quickest way to check
+a run: `"ended": { "added": 3, "returned": 0, "listed": 41 }`.
+
+The old **RC Automation - GEODIS** and **Ends Automation - GEODIS** flows were
+turned off on 2026-12-03; both had last run on 2026-11-06. `?type=rcended` still
+accepts an RC "Ended Assignments" file, and one left in storage
+(`raw/rcended-latest.xlsx`) is still read beside the ledger until it is deleted.
+
+## The daily 30-day timesheet report: hours changed after a week closed
+
+Beeline's **30 Day Timesheets** report, emailed daily, feeds Payroll › Beeline
+hours. It has one row per person, week and assignment:
+
+`First Name | Last Name | Units | Date | Date | Submitted Date | User Name | Location Name`
+
+- **Units** is the hours.
+- The first **Date** is the assignment start. The second is the week ending,
+  told apart by holding Sundays.
+- **User Name** is the Kronos id. It is the same value as Beeline's *Kronos
+  ID-text*, which is how a row reaches a badge and a market: the stored Beeline
+  export is the lookup. On the first real file, 10,770 of 10,817 person-weeks
+  matched, all at the building the hours were worked at.
+- **Submitted Date** is the last time the row was sent to Beeline, so on a
+  changed row it is the day the change landed. It is shown as the report writes
+  it; the time zone is Beeline's.
+
+### What is watched
+
+The current week changes every day, because Kronos sends hours as they are
+worked, and the bulk submission for a week lands around 8 PM the Tuesday after
+it ends. Neither of those is a change worth chasing. So:
+
+- A week **closes** at midnight (Chicago) at the start of the Wednesday after it
+  ends. The Hours tab shows that as its close time; a close time set by hand on
+  that tab wins.
+- The **first pull after the close is the baseline** for that week.
+- Every pull for **14 days after the close** is compared with the one before it.
+  Any difference in a person's hours for that week (added, taken away, or the
+  person added or dropped) is recorded on the week as a change *after close*.
+- Before the close a week's pulls are stored but not compared. After the 14
+  days they are still stored, but no longer compared.
+
+Each change:
+
+- shows on **Payroll › Beeline hours** for its week, with when it landed in
+  Beeline;
+- is a **task** in the Tasks queue ("Hours changed · name · week ending · +4
+  (38.5 to 42.5)"), urgent four hours after the suite saw it, the same rule
+  as a payroll discrepancy. Marking it reviewed on the Hours tab finishes it.
+  There is no second place to close it;
+- is in the **notice** the upload returns, for the flow to email.
+
+Two days are not covered: a change made after Wednesday's pull has been
+taken, but before the bulk submission is final, lands in the baseline. A week
+that arrives with under 60% of the people it had last time is skipped (not
+read as everyone being removed), and the response says so. If the drop is real,
+post the file again with `&force=1`.
+
+When the flow first runs, any week already inside its 14 days has no earlier
+pull to compare with, so that run is its baseline. Changes show from the second
+day.
+
+### The flow
+
+Make it a copy of **Beeline Automation - GEODIS** (Save As), because that one
+already turns an emailed attachment into the right POST:
+
+1. **Trigger:** *When a new email arrives (V3)* on the folder the timesheet
+   email is sorted into (step 5), attachments included.
+2. **HTTP** `POST …/?timesheets=1` with the same `x-sync-key` header, body
+   `{ "fileBase64": <the attachment's contentBytes> }`, exactly as the Beeline
+   flow sends it.
+3. **Condition:** `body('HTTP')?['changes']` is greater than `0`.
+4. **If yes:** *Send an email (V2)* to yourself, Subject
+   `body('HTTP')?['notice']?['subject']`, Body `body('HTTP')?['notice']?['html']`.
+   The body is a table of every change: associate, badge, week, before, after,
+   the change, when it landed in Beeline, and market. It ends with a link to
+   the Hours tab.
+
+The response also carries `weeks` (each week's state: `open`, `watched`,
+`past`, and whether this run was its baseline), `unmatched` (Kronos ids not in
+the Beeline export) and `warnings`, which are worth a look in the run history
+when something seems off.
+
+The notice covers every market in the report (the report is the whole GEODIS
+program, not one branch). In the suite, the market picker narrows the tasks
+the usual way.
+
+Stored: each week's pulls on `payroll/periods/<week ending>.json` (the latest
+pull keeps its rows, older ones their totals), the unreviewed changes in
+`payroll/open-changes.json`, and the last file as `raw/timesheets-latest.xlsx`.
+
 ## Automating the Beeline requisition exports
 
 The two Beeline exports land by email each morning:
@@ -504,7 +663,7 @@ credentials and bypasses these rules entirely; the browser gets the snapshot fro
 The Power Automate flows authenticate with `x-sync-key`, not with an account, and
 none of them changed. Those are the report-email pushes (`?reqSync=1`,
 `?ptoIntake=1`, `?attendanceImport=1`, `?discrepancyIntake=1`, `?payroll=1` with
-`rows`, `?plx=1`, `?ilPto=1`) and the original `?type=beeline|crm|rcended` upload.
+`rows`, `?timesheets=1`, `?plx=1`, `?ilPto=1`) and the original `?type=beeline|crm|rcended` upload.
 If a flow starts failing after this change, the sync key is the thing to check —
 not the accounts.
 

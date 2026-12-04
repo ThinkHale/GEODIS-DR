@@ -159,7 +159,7 @@ const rowFor = name => $$('.cov-row').filter(r => r.textContent.indexOf(name) !=
   await settle(40);
   t('reaches a profile with nothing else on file',
     d.body.textContent.indexOf('(630) 380-0838') !== -1);
-  t('and says where it came from', d.body.textContent.indexOf('RC assignment') !== -1);
+  t('and says where it came from', d.body.textContent.indexOf('CRM assignment') !== -1);
   t('so it is dialable', !!$('a[href="tel:+16303800838"]'));
   t('and copyable for TextUs or Vonage', !!$('[data-phone-copy]'));
 

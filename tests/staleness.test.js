@@ -51,7 +51,7 @@ const send = updatedAt => d.dispatchEvent(new w.CustomEvent('geodis:records', { 
 
   console.log('— a roster that has stopped arriving —');
   send(hoursAgo(30));
-  t('the overview warns', d.body.textContent.indexOf('RC / Beeline roster is') !== -1);
+  t('the overview warns', d.body.textContent.indexOf('CRM / Beeline roster is') !== -1);
   t('it says how old', d.body.textContent.indexOf('30 hours ago') !== -1);
   t('and points at the likely cause', d.body.textContent.indexOf('401') !== -1);
   t('naming the flow, not the tool', d.body.textContent.indexOf('Power Automate') !== -1);

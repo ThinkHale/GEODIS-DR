@@ -58,6 +58,12 @@ const RAW_PATH = {
   crm: 'raw/crm-latest.xlsx',
   rcended: 'raw/rcended-latest.xlsx'   // optional RC "Ended Assignments" report
 };
+/* Who has dropped off the CRM actives file, and the day each was first missing.
+   The CRM view has no "ended" counterpart, so this is built by comparing each
+   CRM file with the one it replaces (updateEndedLedger in reconcile-core.js).
+   It sits beside the raw files because it holds the same people and is read by
+   nothing but the snapshot build. */
+const ENDED_LEDGER_PATH = 'raw/crm-ended.json';
 /* The two daily Beeline requisition exports, kept apart because they arrive in
    separate emails minutes apart and each is rebuilt against whatever the other
    last was. Keyed by what ReqsCore.describe() calls the file, so the slot a file
@@ -248,6 +254,12 @@ function plxPaths(market) {
     historyIndex: dir + '/history/index.json', series: dir + '/headcount-series.json' };
 }
 const PAYROLL_DIR = 'payroll/periods';    // {weekEnding}.json
+/* Hour changes on closed weeks that nobody has marked reviewed yet: the list
+   the Tasks queue derives its "hours changed" tasks from. Kept beside the
+   periods so the queue does not have to read every week to find them. */
+const OPEN_HOUR_CHANGES_PATH = 'payroll/open-changes.json';
+const TIMESHEETS_RAW_PATH = 'raw/timesheets-latest.xlsx';   // the last 30-day timesheet report
+const MAX_OPEN_HOUR_CHANGES = 5000;
 const MAX_HOURS_ROWS = 20000;
 const MAX_SNAPSHOTS = 40;
 const SCHEDULE_DIR = 'schedule/weeks';    // {periodStart}.json -- the plan
@@ -449,6 +461,33 @@ function flowAttachment(b64) {
   return decoded;
 }
 
+/* The calendar day in Chicago, as YYYY-MM-DD. The CRM file is pulled on a
+   weekday morning Central; in UTC a late-evening re-pull would land on tomorrow. */
+function centralDayKey(d) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+/* The day a stored raw file last arrived, or '' when that cannot be told. */
+async function rawFileDay(type) {
+  try {
+    const [meta] = await bucket.file(RAW_PATH[type]).getMetadata();
+    const when = meta && meta.updated ? new Date(meta.updated) : null;
+    return when && !isNaN(when.getTime()) ? centralDayKey(when) : '';
+  } catch (err) {
+    return '';
+  }
+}
+/* Strict where readJsonFile is forgiving: a ledger that could not be read is
+   not an empty ledger, and writing it back as one would forget everybody on it. */
+async function readEndedLedger() {
+  try {
+    const [buf] = await bucket.file(ENDED_LEDGER_PATH).download();
+    const parsed = JSON.parse(buf.toString());
+    return parsed && Array.isArray(parsed.people) ? parsed : { people: [] };
+  } catch (err) {
+    if (err && err.code === 404) return { people: [] };
+    throw err;
+  }
+}
 async function readRawFile(type) {
   try {
     const [buf] = await bucket.file(RAW_PATH[type]).download();
@@ -1670,6 +1709,16 @@ async function handlePayroll(req, res) {
     if (!actor) return;
     const restricted = MarketAccess.hasRestriction(actor);
     res.set('Cache-Control', 'no-cache, max-age=0');
+    if (req.query.open !== undefined) {
+      // Unreviewed changes on closed weeks, for the Tasks queue.
+      const doc = await readJsonFile(OPEN_HOUR_CHANGES_PATH);
+      let changes = Array.isArray(doc.changes) ? doc.changes : [];
+      if (restricted) {
+        const visible = MarketAccess.filterPayroll(actor, { changes: changes }, await datedMarketContext());
+        changes = (visible && visible.changes) || [];
+      }
+      res.status(200).json({ ok: true, changes: changes }); return;
+    }
     if (!week) {
       let periods = await listDateKeys(PAYROLL_DIR);
       if (restricted) {
@@ -1746,6 +1795,7 @@ async function handlePayroll(req, res) {
   const path = PAYROLL_DIR + '/' + week + '.json';
   const existing = await readJsonFile(path);
   const now = new Date().toISOString();
+  let reviewedChange = null;
   const period = {
     weekEnding: week,
     closesAt: existing.closesAt || '',
@@ -1767,6 +1817,7 @@ async function handlePayroll(req, res) {
     period.closeUpdatedAt = now;
   } else if (hasReview) {
     const matches = period.changes.filter(change => Payroll.changeKey(change) === reviewInput.key);
+    reviewedChange = matches.length === 1 ? matches[0] : null;
     if (MarketAccess.hasRestriction(browserActor)) {
       const context = await datedMarketContext();
       if (matches.length !== 1 ||
@@ -1829,6 +1880,10 @@ async function handlePayroll(req, res) {
     metadata: { cacheControl: 'no-cache, max-age=0' }
   });
   if (hasReview) {
+    // Reviewing a change is what finishes its task, so the open list follows.
+    if (reviewedChange && (reviewInput.reviewed || reviewedChange.afterClose)) {
+      await updateOpenHourChanges(reviewInput.reviewed ? [] : [reviewedChange], reviewInput.reviewed ? [reviewInput.key] : []);
+    }
     res.status(200).json({ ok: true, weekEnding: week, key: reviewInput.key,
       reviewed: reviewInput.reviewed,
       review: period.reviews[reviewInput.key] || null });
@@ -1837,6 +1892,162 @@ async function handlePayroll(req, res) {
   res.status(200).json({ ok: true, weekEnding: week, closesAt: period.closesAt,
     closeBy: period.closeBy, closeById: period.closeById,
     closeUpdatedAt: period.closeUpdatedAt });
+}
+
+/* ---------- the open-changes list ----------
+   add: changes to list (each gets its key as id); drop: keys to take off. */
+async function updateOpenHourChanges(add, drop) {
+  const doc = await readJsonFile(OPEN_HOUR_CHANGES_PATH);
+  let list = Array.isArray(doc.changes) ? doc.changes : [];
+  const gone = new Set(drop || []);
+  if (gone.size) list = list.filter(c => !gone.has(c.id));
+  const have = new Set(list.map(c => c.id));
+  (add || []).forEach(c => {
+    const id = Payroll.changeKey(c);
+    if (have.has(id)) return;
+    have.add(id);
+    list.push(Object.assign({ id: id }, c));
+  });
+  if (list.length > MAX_OPEN_HOUR_CHANGES) list = list.slice(-MAX_OPEN_HOUR_CHANGES);
+  await bucket.file(OPEN_HOUR_CHANGES_PATH).save(JSON.stringify({ updatedAt: new Date().toISOString(), changes: list }), {
+    contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
+  });
+  return list.length;
+}
+
+/* Midnight in Chicago on a given day, as an instant. The offset is asked of the
+   calendar rather than assumed, because it is 5 hours half the year and 6 the
+   other half. */
+function chicagoStartOfDay(dayKey) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || ''));
+  if (!m) return '';
+  const noon = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 12));
+  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', hourCycle: 'h23' }).format(noon));
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 12 - hour)).toISOString();
+}
+
+/* ---------- the daily 30-day timesheet report ----------
+   POST ?timesheets=1 { fileBase64 }   (sync key; the flow that reads the email)
+
+   The report carries every week of the last 30 days. Each week is stored as a
+   pull on its own pay period, the same shape the Beeline hours tab already
+   reads. A week is only COMPARED once it has closed (Payroll.watchStateOf):
+   the first pull after its close is its baseline, and each pull for two weeks
+   after that is diffed against the one before. What moved is recorded on the
+   period, added to the open list the Tasks queue reads, and returned as a
+   ready-made notice for the flow to email.
+
+   A watched week that arrives with under 60% of the people it had is a short
+   report, not a mass removal: it is skipped and said so, unless &force=1. */
+async function handleTimesheets(req, res) {
+  if (req.method !== 'POST') { res.status(405).json({ ok: false, error: 'POST only' }); return; }
+  if (!hasSyncKey(req, 'Beeline timesheet report')) { res.status(401).json({ ok: false, error: 'Unauthorized' }); return; }
+  const body = req.body || {};
+  const b64 = String(body.fileBase64 || body.file || '');
+  if (!b64) { res.status(400).json({ ok: false, error: 'Missing fileBase64' }); return; }
+  const buffer = unwrapDoubleBase64(Buffer.from(b64, 'base64'));
+  if (!isXlsxZip(buffer)) {
+    res.status(400).json({ ok: false, error: 'The timesheet file is not a valid .xlsx (got ' + buffer.length + ' bytes). Nothing was saved.' });
+    return;
+  }
+  let aoa;
+  try {
+    const wb = XLSX.read(buffer, { type: 'buffer' });
+    aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: 'Could not read the timesheet workbook: ' + err.message }); return;
+  }
+  const parsed = Payroll.parseTimesheets(aoa);
+  if (!parsed.rows.length) {
+    res.status(400).json({ ok: false, error: parsed.warnings[0] || 'The timesheet report had no rows.', warnings: parsed.warnings });
+    return;
+  }
+
+  // The report has no badge. Beeline's export has the same Kronos id beside one.
+  const warnings = parsed.warnings.slice();
+  let index = new Map();
+  try {
+    const beeBuf = await readRawFile('beeline');
+    if (beeBuf) {
+      const bwb = XLSX.read(beeBuf, { type: 'buffer' });
+      index = Payroll.kronosIndex(XLSX.utils.sheet_to_json(bwb.Sheets[bwb.SheetNames[0]], { header: 1, raw: false, defval: '' }), Core.regionOf);
+    }
+  } catch (err) {
+    warnings.push('The Beeline export could not be read, so no badges were attached: ' + (err && err.message || err));
+  }
+  let unmatched = 0;
+  parsed.rows.forEach(r => {
+    const a = Payroll.resolveKronos(index, r);
+    r.badge = a ? a.badge : '';
+    r.market = a ? a.market : '';
+    if (!a) unmatched++;
+  });
+
+  const now = new Date();
+  const takenAt = now.toISOString();
+  const today = centralDayKey(now);
+  const force = req.query.force !== undefined;
+  const weeks = [], recorded = [];
+  for (const week of parsed.weeks) {
+    const state = Payroll.watchStateOf(week, today);
+    const path = PAYROLL_DIR + '/' + week + '.json';
+    const existing = await readJsonFile(path);
+    const period = Object.assign({}, existing, {
+      weekEnding: week,
+      snapshots: Array.isArray(existing.snapshots) ? existing.snapshots : [],
+      changes: Array.isArray(existing.changes) ? existing.changes : [],
+      reviews: existing.reviews && typeof existing.reviews === 'object' && !Array.isArray(existing.reviews) ? existing.reviews : {},
+      updatedAt: takenAt
+    });
+    if (!period.closesAt) {
+      period.closesAt = chicagoStartOfDay(Payroll.closeDayOf(week));
+      period.closeBy = 'Automatic: the Wednesday after the week ends';
+      period.closeById = '';
+      period.closeUpdatedAt = takenAt;
+    }
+    const rows = parsed.rows.filter(r => r.weekEnding === week).map(r => ({
+      key: r.key, badge: r.badge, name: r.name.slice(0, 120), hours: r.hours,
+      location: r.location.slice(0, 200), market: r.market, submittedAt: r.submittedAt, status: ''
+    }));
+    const last = period.snapshots.length ? period.snapshots[period.snapshots.length - 1] : null;
+    const prior = last && Array.isArray(last.rows) ? last : null;
+    const compare = state === 'watched' && !!prior && Date.parse(prior.takenAt) >= Date.parse(period.closesAt);
+    if (compare && !force) {
+      const shrink = Core.shrinkCheck(prior.rows.length, rows.length);
+      if (!shrink.ok) {
+        warnings.push('Week ending ' + week + ' came through with ' + rows.length + ' people against ' + prior.rows.length +
+          ' last time, so it was skipped rather than read as removals. Post with &force=1 if that is real.');
+        weeks.push({ weekEnding: week, state: state, skipped: true, people: rows.length });
+        continue;
+      }
+    }
+    const diff = Payroll.compareHours(compare ? { weekEnding: week, rows: prior.rows } : null,
+      { weekEnding: week, takenAt: takenAt, rows: rows }, { closesAt: period.closesAt });
+    period.snapshots.push({ takenAt: takenAt, source: 'Beeline 30-day timesheet report', state: state, summary: diff.summary, rows: rows });
+    period.snapshots.forEach((sn, i) => { if (i < period.snapshots.length - 1) delete sn.rows; });
+    if (period.snapshots.length > MAX_SNAPSHOTS) period.snapshots = period.snapshots.slice(-MAX_SNAPSHOTS);
+    if (compare && diff.changes.length) {
+      period.changes = period.changes.concat(diff.changes).slice(-MAX_HOURS_ROWS);
+      recorded.push(...diff.changes);
+    }
+    await bucket.file(path).save(JSON.stringify(period), {
+      contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
+    });
+    weeks.push({ weekEnding: week, state: state, baseline: state === 'watched' && !compare,
+      compared: compare, people: rows.length, changes: compare ? diff.changes.length : 0 });
+  }
+
+  if (recorded.length) await updateOpenHourChanges(recorded, []);
+  await bucket.file(TIMESHEETS_RAW_PATH).save(buffer, {
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  });
+  if (unmatched) warnings.push(unmatched + ' person-week(s) have a Kronos id that is not in the Beeline export, so they carry no badge.');
+  res.status(200).json({
+    ok: true, takenAt: takenAt, rows: parsed.rows.length, unmatched: unmatched,
+    weeks: weeks, changes: recorded.length,
+    notice: Payroll.noticeOf(recorded, { link: NOTES_ORIGIN + '/?view=payroll&tab=hours' }),
+    warnings: warnings
+  });
 }
 
 /* ---------- the live PLX workbook ----------
@@ -2887,6 +3098,7 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY] }, a
     if (req.query.reqSync !== undefined) { await handleReqSync(req, res); return; }
     if (req.query.discrepancyIntake !== undefined) { await handleDiscrepancyIntake(req, res); return; }
     if (req.query.payroll !== undefined) { await handlePayroll(req, res); return; }
+    if (req.query.timesheets !== undefined) { await handleTimesheets(req, res); return; }
     if (req.query.signIn !== undefined) { await handleSignIn(req, res); return; }
     if (req.query.snapshot !== undefined) { await handleSnapshot(req, res); return; }
     if (req.query.plxUpload !== undefined) { await handlePlxUpload(req, res); return; }
@@ -2925,6 +3137,58 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY] }, a
       return;
     }
 
+    /* A CRM file far shorter than the one it would replace is a partial pull,
+       not a smaller roster (see shrinkCheck in reconcile-core.js). It is refused
+       BEFORE the save, like every other bad upload here, so yesterday's file and
+       yesterday's snapshot stay exactly as they were and the flow run fails where
+       somebody will see it. `&force=1` is for the day the drop is real.
+
+       A previous file that cannot be read is no reason to turn a good one away. */
+    let prevCrmSt = null, newCrmSt = null;
+    if (type === 'crm') {
+      try {
+        const prevBuf = await readRawFile('crm');
+        if (prevBuf) prevCrmSt = parseToState(prevBuf, 'crm');
+        newCrmSt = parseToState(buffer, 'crm');
+      } catch (err) {
+        console.warn('Could not compare the CRM file with the stored one: ' + (err && err.message || err));
+      }
+    }
+    if (type === 'crm' && req.query.force === undefined) {
+      const shrink = prevCrmSt && newCrmSt
+        ? Core.shrinkCheck(Core.countPeople(prevCrmSt), Core.countPeople(newCrmSt)) : null;
+      if (shrink && !shrink.ok) {
+        console.warn('Refused a short CRM file: ' + shrink.after + ' people against ' + shrink.before + ' stored.');
+        res.status(409).json({ ok: false, error: 'This CRM file has ' + shrink.after + ' people and the stored one has ' +
+          shrink.before + '. That is under ' + Math.round(Core.SHRINK_FLOOR * 100) + '% of it, which is what a partial pull looks like, ' +
+          'so it was not saved and the previous file is kept. If the drop is real, post it again with &force=1.',
+          before: shrink.before, after: shrink.after });
+        return;
+      }
+    }
+
+    /* Who is on the stored CRM file and not on this one. It has to be worked out
+       now: once this file replaces that one, the difference between them is
+       gone. The ledger is written BEFORE the file, so a failure between the two
+       leaves the old file in place and the same people are found again on the
+       next post, where they are already listed and keep their first date. A
+       ledger that cannot be read stops the upload (500, nothing saved) rather
+       than being rewritten from empty. */
+    let endedLedger = null, endedChange = null;
+    if (type === 'crm' && prevCrmSt && newCrmSt) {
+      const stored = await readEndedLedger();
+      const out = Core.updateEndedLedger(stored, prevCrmSt, newCrmSt,
+        { today: centralDayKey(new Date()), lastSeen: await rawFileDay('crm') });
+      endedLedger = Object.assign({ updatedAt: new Date().toISOString() }, out.ledger);
+      endedChange = { added: out.added.length, returned: out.returned, listed: out.ledger.people.length };
+      if (!out.compared) console.warn('The stored CRM file is a different report from this one, so nobody was read as having left.');
+      await bucket.file(ENDED_LEDGER_PATH).save(JSON.stringify(endedLedger), {
+        contentType: 'application/json', metadata: { cacheControl: 'no-store' }
+      });
+      console.log('CRM actives: ' + out.added.length + ' newly missing, ' + out.returned + ' back on the list, ' +
+        out.ledger.people.length + ' listed as ended.');
+    }
+
     // Save the raw file that just arrived (always overwrite "latest" for that type)
     await bucket.file(RAW_PATH[type]).save(buffer, { contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 
@@ -2948,7 +3212,14 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY] }, a
     // branch filters to its own market client-side (null = no region pre-filter).
     beeSt.selectedRegions = null;
 
-    const { records, counts } = Core.reconcile(beeSt, crmSt, endedSt);
+    // Ends come from the ledger of people who have dropped off the CRM file. An
+    // RC "Ended" report still in storage is read beside it until it is removed.
+    if (!endedLedger) {
+      try { endedLedger = await readEndedLedger(); }
+      catch (err) { console.warn('Could not read the ended ledger: ' + (err && err.message || err)); }
+    }
+    const { records, counts } = Core.reconcile(beeSt, crmSt,
+      [endedSt, Core.endedIndexFromLedger(endedLedger, crmSt)]);
 
     // Flatten to plain, render-ready values (dates as formatted strings) so the
     // browser can display the snapshot without re-running any date parsing.
@@ -2986,7 +3257,7 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY] }, a
       metadata: { cacheControl: 'no-cache, max-age=0' }
     });
 
-    res.status(200).json({ ok: true, computed: true, counts: counts });
+    res.status(200).json(Object.assign({ ok: true, computed: true, counts: counts }, endedChange ? { ended: endedChange } : {}));
   } catch (err) {
     console.error(err);
     res.status(500).json({ ok: false, error: String(err && err.message || err) });

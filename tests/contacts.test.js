@@ -159,7 +159,7 @@ console.log('— the number RC already holds —');
     return built.get('b1');
   };
   t('it reaches the profile', phoneOf('(773) 639-5639').phone === '7736395639');
-  t('and says where it came from', phoneOf('(773) 639-5639').phoneSource === 'RC assignment');
+  t('and says where it came from', phoneOf('(773) 639-5639').phoneSource === 'CRM assignment');
   t('a column of junk yields no number rather than a wrong one',
     phoneOf('n/a').phone === '' && phoneOf('000-000-0000').phone === '');
 

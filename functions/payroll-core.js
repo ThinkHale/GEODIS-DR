@@ -154,14 +154,18 @@
     (rows || []).forEach(function (r) {
       if (!r) return;
       var badge = String(r.badge == null ? '' : r.badge).trim();
-      if (!badge) return;
+      var key = String(r.key == null ? '' : r.key).trim() || badge;
+      if (!key) return;
       var hours = Number(r.hours);
-      out.set(badge, {
+      out.set(key, {
+        key: key,
         badge: badge,
         name: String(r.name == null ? '' : r.name).trim(),
         hours: isFinite(hours) ? hours : 0,
         location: String(r.location == null ? '' : r.location).trim(),
         status: String(r.status == null ? '' : r.status).trim(),
+        market: String(r.market == null ? '' : r.market).trim(),
+        submittedAt: String(r.submittedAt == null ? '' : r.submittedAt).trim(),
         weekEnding: r.weekEnding || weekEnding || ''
       });
     });
@@ -183,8 +187,8 @@
     var after = normalizeHours(next && next.rows, next && next.weekEnding);
     var changes = [];
 
-    after.forEach(function (row, badge) {
-      var was = before.get(badge);
+    after.forEach(function (row, key) {
+      var was = before.get(key);
       if (!was) {
         // Nothing to compare against on the very first pull -- that is a baseline,
         // not a change, or every person would read as newly added.
@@ -196,8 +200,8 @@
         changes.push(change('changed', row, was.hours, row.hours, takenAt, afterClose));
       }
     });
-    before.forEach(function (row, badge) {
-      if (!after.has(badge)) changes.push(change('removed', row, row.hours, 0, takenAt, afterClose));
+    before.forEach(function (row, key) {
+      if (!after.has(key)) changes.push(change('removed', row, row.hours, 0, takenAt, afterClose));
     });
 
     changes.sort(function (a, b) {
@@ -214,7 +218,7 @@
     };
   }
   function change(kind, row, from, to, at, afterClose) {
-    return {
+    var out = {
       kind: kind,
       badge: row.badge,
       name: row.name,
@@ -226,10 +230,15 @@
       at: at,
       afterClose: afterClose
     };
+    // Only on rows that carry them, so a badge-keyed pull reads as it always did.
+    if (row.key && row.key !== row.badge) out.key = row.key;
+    if (row.market) out.market = row.market;
+    if (row.submittedAt) out.submittedAt = row.submittedAt;
+    return out;
   }
   function changeKey(c) {
     c = c || {};
-    return 'CHG-' + hashOf([c.badge, c.weekEnding, c.at, c.kind, c.from, c.to].join('|'));
+    return 'CHG-' + hashOf([c.key || c.badge, c.weekEnding, c.at, c.kind, c.from, c.to].join('|'));
   }
   function round2(n) { return Math.round(Number(n || 0) * 100) / 100; }
   function summarize(changes, before, after) {
@@ -252,6 +261,244 @@
     };
   }
 
+  /* ---------- the daily 30-day timesheet report ----------
+     One row per person, week and assignment, out of Beeline:
+
+       First Name | Last Name | Units | Date | Date | Submitted Date | User Name | Location Name
+
+     "Units" is the hours. The first "Date" is when the assignment started and
+     the second is the week ending (a Sunday). "User Name" is the Kronos id,
+     the same value as Beeline's "Kronos ID-text" -- it is what reaches a
+     badge, because this report carries none. "Submitted Date" is the last time
+     the row was sent to Beeline, which makes it the day a change landed.
+
+     The two Date columns share a header, so the week ending is told apart by
+     what it holds: the one whose dates are Sundays. */
+  function headerIs(h, re) { return re.test(String(h == null ? '' : h).trim()); }
+  function parseDateTime(v) {
+    var s = String(v == null ? '' : v).trim();
+    var day = parseDate(s);
+    if (!day) return '';
+    var t = s.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?\s*$/);
+    if (!t) return day;
+    var h = Number(t[1]) % 12;
+    if (t[3] && /p/i.test(t[3])) h += 12;
+    if (!t[3]) h = Number(t[1]);
+    return day + 'T' + pad(h) + ':' + t[2];
+  }
+  function isSunday(iso) { var d = new Date(iso + 'T12:00:00'); return !isNaN(d.getTime()) && d.getDay() === 0; }
+  function parseTimesheets(aoa) {
+    aoa = Array.isArray(aoa) ? aoa : [];
+    var warnings = [];
+    var headerRow = -1;
+    for (var i = 0; i < Math.min(aoa.length, 15) && headerRow === -1; i++) {
+      var row = aoa[i] || [];
+      if (row.some(function (h) { return headerIs(h, /^units$|^hours$|^total\s*hours$/i); }) &&
+          row.some(function (h) { return headerIs(h, /user\s*name|kronos/i); })) headerRow = i;
+    }
+    if (headerRow === -1) {
+      return { rows: [], weeks: [], warnings: ['No header row with "Units" and "User Name" was found, so this is not the timesheet report.'] };
+    }
+    var head = aoa[headerRow];
+    var col = function (re) { for (var c = 0; c < head.length; c++) if (headerIs(head[c], re)) return c; return -1; };
+    var C = {
+      first: col(/^first\s*name$/i), last: col(/^last\s*name$/i),
+      units: col(/^units$|^hours$|^total\s*hours$/i), user: col(/user\s*name|kronos/i),
+      location: col(/location/i), submitted: col(/submit/i), weekEnd: col(/week\s*end/i)
+    };
+    var body = aoa.slice(headerRow + 1).filter(function (r) { return r && r.some(function (v) { return v != null && String(v).trim() !== ''; }); });
+    var dateCols = [];
+    head.forEach(function (h, c) { if (headerIs(h, /^date$|date$/i) && c !== C.submitted) dateCols.push(c); });
+    if (C.weekEnd === -1) {
+      var best = -1, bestShare = 0;
+      dateCols.forEach(function (c) {
+        var n = 0, sun = 0;
+        body.forEach(function (r) { var d = parseDate(r[c]); if (d) { n++; if (isSunday(d)) sun++; } });
+        var share = n ? sun / n : 0;
+        if (share > bestShare) { bestShare = share; best = c; }
+      });
+      if (bestShare >= 0.9) C.weekEnd = best;
+    }
+    if (C.weekEnd === -1) {
+      return { rows: [], weeks: [], warnings: ['No week-ending column was found: none of the date columns holds Sundays.'] };
+    }
+    C.start = -1;
+    dateCols.forEach(function (c) { if (C.start === -1 && c !== C.weekEnd) C.start = c; });
+
+    var groups = new Map(), skipped = 0;
+    body.forEach(function (r) {
+      var user = String(r[C.user] == null ? '' : r[C.user]).trim();
+      var week = parseDate(r[C.weekEnd]);
+      if (!user || !week) { skipped++; return; }
+      var hours = Number(String(r[C.units] == null ? '' : r[C.units]).replace(/,/g, ''));
+      if (!isFinite(hours)) hours = 0;
+      var k = user.toLowerCase() + '|' + week;
+      var g = groups.get(k);
+      var name = [C.first >= 0 ? r[C.first] : '', C.last >= 0 ? r[C.last] : '']
+        .map(function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }).filter(Boolean).join(' ');
+      var location = C.location >= 0 ? String(r[C.location] == null ? '' : r[C.location]).trim() : '';
+      var submittedAt = C.submitted >= 0 ? parseDateTime(r[C.submitted]) : '';
+      if (!g) {
+        g = { key: user, kronosId: user, name: name, hours: 0, weekEnding: week,
+          start: C.start >= 0 ? parseDate(r[C.start]) : '', submittedAt: '', location: '', lines: 0, byLoc: {} };
+        groups.set(k, g);
+      }
+      g.hours += hours;
+      g.lines++;
+      if (submittedAt > g.submittedAt) g.submittedAt = submittedAt;
+      g.byLoc[location] = (g.byLoc[location] || 0) + hours + 1e-6;
+    });
+    var rows = [];
+    groups.forEach(function (g) {
+      // Somebody with two assignments in one week is one person-week: the hours
+      // add up, and the site is the one the most hours were worked at.
+      var loc = '', most = -1;
+      Object.keys(g.byLoc).forEach(function (l) { if (g.byLoc[l] > most) { most = g.byLoc[l]; loc = l; } });
+      rows.push({ key: g.key, kronosId: g.kronosId, name: g.name, hours: round2(g.hours), weekEnding: g.weekEnding,
+        start: g.start, submittedAt: g.submittedAt, location: loc, building: buildingOfLocation(loc), lines: g.lines });
+    });
+    if (skipped) warnings.push(skipped + ' row(s) had no user name or week ending and were left out.');
+    var weeks = Array.from(new Set(rows.map(function (r) { return r.weekEnding; }))).sort();
+    return { rows: rows, weeks: weeks, warnings: warnings };
+  }
+  // "1517 - 790 Taylor Road,,Romeoville,IL,US" -> "1517"
+  function buildingOfLocation(loc) {
+    var m = String(loc || '').match(/^\s*(\d{3,5})\s*-/);
+    return m ? m[1] : '';
+  }
+
+  /* Beeline's assignment export, as a lookup from Kronos id to the assignment
+     it belongs to. One Kronos id can hold several assignments over the years;
+     the one wanted is the one at the building the hours were worked at, and of
+     those an Active one, then the latest started. regionOf is passed in so this
+     file does not depend on the reconciliation's. */
+  function kronosIndex(aoa, regionOf) {
+    aoa = Array.isArray(aoa) ? aoa : [];
+    var headerRow = -1;
+    for (var i = 0; i < Math.min(aoa.length, 15) && headerRow === -1; i++) {
+      if ((aoa[i] || []).some(function (h) { return headerIs(h, /^assignment\s*id$/i); })) headerRow = i;
+    }
+    var index = new Map();
+    if (headerRow === -1) return index;
+    var head = aoa[headerRow];
+    var col = function (re) { for (var c = 0; c < head.length; c++) if (headerIs(head[c], re)) return c; return -1; };
+    var kText = col(/kronos\s*id.*text/i), kAny = col(/kronos\s*id/i);
+    var C = { kronos: kText >= 0 ? kText : kAny, badge: col(/^assignment\s*id$/i), status: col(/assignment\s*status/i),
+      pc: col(/profit\s*cent/i), bldg: col(/bldg|building/i), start: col(/current\s*start|start\s*date/i),
+      name: col(/contractor\s*name/i) };
+    if (C.kronos === -1 || C.badge === -1) return index;
+    aoa.slice(headerRow + 1).forEach(function (r) {
+      if (!r) return;
+      var k = String(r[C.kronos] == null ? '' : r[C.kronos]).trim().toLowerCase();
+      var badge = String(r[C.badge] == null ? '' : r[C.badge]).trim().replace(/\.0+$/, '');
+      if (!k || !badge) return;
+      var list = index.get(k) || [];
+      list.push({ badge: badge, status: C.status >= 0 ? String(r[C.status] || '').trim() : '',
+        market: C.pc >= 0 && regionOf ? regionOf(r[C.pc]) || '' : '',
+        building: C.bldg >= 0 ? String(r[C.bldg] == null ? '' : r[C.bldg]).trim().replace(/\.0+$/, '') : '',
+        start: C.start >= 0 ? parseDate(r[C.start]) : '' });
+      index.set(k, list);
+    });
+    return index;
+  }
+  function resolveKronos(index, row) {
+    var list = index && index.get(String(row.kronosId || row.key || '').toLowerCase());
+    if (!list || !list.length) return null;
+    var score = function (a) {
+      return (row.building && a.building === row.building ? 4 : 0) + (/^active$/i.test(a.status) ? 2 : 0);
+    };
+    return list.slice().sort(function (a, b) {
+      return score(b) - score(a) || String(b.start).localeCompare(String(a.start));
+    })[0];
+  }
+
+  /* ---------- which weeks are watched ----------
+     A week's hours are not final when it ends. Kronos sends them through the
+     week, and the bulk submission for a week lands on the Tuesday evening after
+     it. Changes before that are the week being filled in; changes after it are
+     somebody -- usually the client -- going back to a week that was done.
+
+     So a week CLOSES at the start of the Wednesday after it ends, the first pull
+     after that is its baseline, and every pull for the WATCH_DAYS after that is
+     compared with the one before. A recorded close time (set by hand on the
+     Hours tab) is used instead when there is one. */
+  var CLOSE_DAYS = 3;
+  var WATCH_DAYS = 14;
+  function dayNum(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return m ? Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000) : null;
+  }
+  function addDays(iso, n) {
+    var d = dayNum(iso);
+    if (d === null) return '';
+    return new Date((d + n) * 86400000).toISOString().slice(0, 10);
+  }
+  function closeDayOf(weekEnding) { return addDays(weekEnding, CLOSE_DAYS); }
+  function watchStateOf(weekEnding, today) {
+    var w = dayNum(weekEnding), t = dayNum(today);
+    if (w === null || t === null) return 'unknown';
+    if (t - w < CLOSE_DAYS) return 'open';
+    if (t - w <= CLOSE_DAYS + WATCH_DAYS) return 'watched';
+    return 'past';
+  }
+
+  /* ---------- the notice ----------
+     What the flow emails when a pull found changes. Built here so the wording is
+     tested and the flow only has to drop it in. */
+  function fmtHours(n) { return (Math.round(Number(n || 0) * 100) / 100).toString(); }
+  function shortDay(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(String(iso || ''));
+    if (!m) return '';
+    var out = Number(m[2]) + '/' + Number(m[3]);
+    if (m[4] !== undefined) {
+      var h = Number(m[4]), ap = h >= 12 ? 'PM' : 'AM';
+      out += ' ' + ((h % 12) || 12) + ':' + m[5] + ' ' + ap;
+    }
+    return out;
+  }
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function noticeOf(changes, opts) {
+    opts = opts || {};
+    changes = (changes || []).slice();
+    if (!changes.length) return null;
+    var up = changes.filter(function (c) { return c.delta > 0; });
+    var net = round2(changes.reduce(function (a, c) { return a + Number(c.delta || 0); }, 0));
+    var people = new Set(changes.map(function (c) { return c.key || c.badge; })).size;
+    var subject = 'GEODIS hours changed in Beeline: ' + people + ' associate' + (people === 1 ? '' : 's') +
+      ', ' + (net > 0 ? '+' : '') + fmtHours(net) + ' hrs';
+    changes.sort(function (a, b) {
+      return String(a.market || '').localeCompare(String(b.market || '')) ||
+        String(a.weekEnding).localeCompare(String(b.weekEnding)) || Math.abs(b.delta) - Math.abs(a.delta);
+    });
+    var line = function (c) {
+      return (c.name || c.key || c.badge) + (c.badge ? ' (badge ' + c.badge + ')' : '') +
+        ' · week ending ' + shortDay(c.weekEnding) + ' · ' + fmtHours(c.from) + ' → ' + fmtHours(c.to) +
+        ' (' + (c.delta > 0 ? '+' : '') + fmtHours(c.delta) + ')' +
+        (c.submittedAt ? ' · in Beeline ' + shortDay(c.submittedAt) : '') +
+        (c.market ? ' · ' + c.market : c.location ? ' · ' + c.location : '');
+    };
+    var intro = changes.length + ' change' + (changes.length === 1 ? '' : 's') + ' to hours on weeks that had already closed' +
+      (up.length ? ', ' + up.length + ' of them adding hours' : '') + '. Each is a task in the GEODIS Suite until it is marked reviewed on Payroll › Beeline hours.';
+    var text = intro + '\n\n' + changes.map(function (c) { return '• ' + line(c); }).join('\n') +
+      (opts.link ? '\n\n' + opts.link : '');
+    var html = '<p>' + escHtml(intro) + '</p><table cellpadding="4" style="border-collapse:collapse">' +
+      '<tr><th align="left">Associate</th><th align="left">Week ending</th><th align="right">Before</th>' +
+      '<th align="right">After</th><th align="right">Change</th><th align="left">In Beeline</th><th align="left">Market</th></tr>' +
+      changes.map(function (c) {
+        return '<tr><td>' + escHtml(c.name || c.key || c.badge) + (c.badge ? '<br><small>badge ' + escHtml(c.badge) + '</small>' : '') +
+          '</td><td>' + escHtml(shortDay(c.weekEnding)) + '</td><td align="right">' + escHtml(fmtHours(c.from)) +
+          '</td><td align="right">' + escHtml(fmtHours(c.to)) + '</td><td align="right"><b>' + (c.delta > 0 ? '+' : '') +
+          escHtml(fmtHours(c.delta)) + '</b></td><td>' + escHtml(shortDay(c.submittedAt)) + '</td><td>' +
+          escHtml(c.market || c.location || '') + '</td></tr>';
+      }).join('') + '</table>' +
+      (opts.link ? '<p><a href="' + escHtml(opts.link) + '">Open Beeline hours in the GEODIS Suite</a></p>' : '');
+    return { subject: subject, text: text, html: html, count: changes.length, people: people, net: net };
+  }
+
   var api = {
     STATUSES: STATUSES,
     pipeline: pipeline,
@@ -261,7 +508,19 @@
     normalizeHours: normalizeHours,
     compareHours: compareHours,
     rowKey: rowKey,
-    changeKey: changeKey
+    changeKey: changeKey,
+    parseDateTime: parseDateTime,
+    parseTimesheets: parseTimesheets,
+    buildingOfLocation: buildingOfLocation,
+    kronosIndex: kronosIndex,
+    resolveKronos: resolveKronos,
+    CLOSE_DAYS: CLOSE_DAYS,
+    WATCH_DAYS: WATCH_DAYS,
+    addDays: addDays,
+    closeDayOf: closeDayOf,
+    watchStateOf: watchStateOf,
+    shortDay: shortDay,
+    noticeOf: noticeOf
   };
   root.PayrollCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

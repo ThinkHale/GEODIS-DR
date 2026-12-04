@@ -16,6 +16,15 @@ Power Automate  ->  syncReport (Cloud Function)  ->  snapshots/latest.json
                                     suite-data.js buildProfiles() -> Map<badge, Profile>
 ```
 
+> **RC is retired.** Since December 2026 the "RC" half of the snapshot is the
+> Dynamics CRM view *All GEODIS Actives* (see SETUP.md, "The CRM file comes from
+> OneDrive now"). Wherever this document says RC, read CRM: same slot, same
+> badge join, and the EID is the CRM's `Employee Number`, which is the number RC
+> called Legacy Contact ID. What the CRM view does not carry is the Salesforce
+> record ids behind the "RC profile" links, or ended assignments: an end is read
+> from who dropped off the file between one day and the next (SETUP.md, "Ends:
+> who dropped off the file").
+
 `buildProfiles()` is the only place a profile is constructed. A profile exists
 because an assignment exists; the suite offers no way to add one by hand.
 
@@ -42,9 +51,10 @@ one system — `indexSide()` in `reconcile-core.js` filters to active rows befor
 the two sides are compared. So a profile is `Ended` only on positive evidence
 that the assignment stopped:
 
-- an `endDate` from the RC "Ended Assignments" report, or
+- an `endDate`: the first day they were missing from the CRM actives file (or,
+  from a stored RC "Ended Assignments" report, the date RC recorded), or
 - action `endCrm` — Beeline shows the assignment non-active, or
-- action `endBeeline` — RC ended them and Beeline is the stale side.
+- action `endBeeline` — they are gone from the CRM and Beeline is the stale side.
 
 Everything else is `Active`. This is the assignment's status, not a
 recommendation: `endCrm` / `endBeeline` mean the work already ended somewhere

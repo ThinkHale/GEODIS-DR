@@ -40,14 +40,26 @@
     },
     crm: {
       badge:  [/^badge number$/i, /badge\s*number/i, /badge/i, /assignment id/i],
-      name:   [/person placed name/i, /placed name/i, /^name$/i, /candidate/i, /name/i],
+      /* "Employee" is the full-name column on the Dynamics CRM assignment view.
+         It sits ahead of the loose /name/ fallback, which would otherwise take
+         "First Name" for the whole name -- the first header that contains the
+         word. */
+      name:   [/person placed name/i, /placed name/i, /^employee$/i, /^employee name$/i, /^name$/i, /candidate/i, /name/i],
+      /* The Dynamics view also states the name in two halves, and those are the
+         ones to read when both are there (see rowName). */
+      first:  [/^first name$/i, /first\s*name/i, /given\s*name/i],
+      last:   [/^last name$/i, /last\s*name/i, /surname/i, /family\s*name/i],
       status: [/assignment status/i, /status/i],
       pc:     [/profit center/i, /profit/i, /cost center/i],
       start:  [/^start date$/i, /start\s*date/i, /assignment start/i, /^start$/i],
       end:    [/actual end date/i, /^end date$/i, /end\s*date/i, /^end$/i],
       // CRM has no clean market column; the market is inferred from the location
       // embedded in the Account path (see parseCrmAccount / learnCityMarkets).
-      account: [/^account$/i, /^account name$/i, /\baccount\b/i],
+      // Dynamics heads that same path "Company" and ALSO carries an "Account
+      // Number", so the path is asked for by name first and the loose fallback
+      // refuses a column of numbers -- "773089" is not a place.
+      account: [/^account$/i, /^account name$/i, /^company$/i, /^company name$/i,
+                /\baccount\b(?!\s*(?:number|num\b|no\b|#|id\b))/i],
       // Only present on the RC "Ended Assignments" report (identical to the active
       // report plus Actual End Date + End Reason).
       endReason: [/end reason/i, /termination reason/i, /^reason$/i],
@@ -76,23 +88,23 @@
   var HEADER_KEYWORDS = /badge|assignment id|contractor name|person placed|status|name|kronos|profit|start date|end date|end reason/i;
 
   var ACTIONS = {
-    endCrm:      { label: 'End in RC',          cls: 'act-dup' },
+    endCrm:      { label: 'End in CRM',          cls: 'act-dup' },
     endBeeline:  { label: 'End in Beeline',      cls: 'act-endb' },
-    updateBadge: { label: 'Update Badge in RC', cls: 'act-upd' },
+    updateBadge: { label: 'Update Badge in CRM', cls: 'act-upd' },
     addBeeline:  { label: 'Add to Beeline',      cls: 'act-bee' },
-    addBadge:    { label: 'Add Badge in RC',    cls: 'act-info' },
-    addCrm:      { label: 'Beeline Active / No RC Data', cls: 'act-crm' },
+    addBadge:    { label: 'Add Badge in CRM',    cls: 'act-info' },
+    addCrm:      { label: 'Beeline Active / No CRM Data', cls: 'act-crm' },
     checkRegion: { label: 'Check Region',        cls: 'act-neutral' },
     matched:     { label: 'Matched',             cls: 'act-ok' }
   };
   var ACTION_ORDER = { endCrm: 0, endBeeline: 1, updateBadge: 2, addBeeline: 3, addBadge: 4, addCrm: 5, checkRegion: 6, matched: 7 };
   var ACTION_STAT_CARD = {
-    endCrm:      { cls: 'dup',     k: 'End in RC' },
+    endCrm:      { cls: 'dup',     k: 'End in CRM' },
     endBeeline:  { cls: 'endb',    k: 'End in Beeline' },
-    updateBadge: { cls: 'upd',     k: 'Update Badge in RC' },
+    updateBadge: { cls: 'upd',     k: 'Update Badge in CRM' },
     addBeeline:  { cls: 'bee',     k: 'Add to Beeline' },
-    addBadge:    { cls: 'info',    k: 'Add Badge in RC' },
-    addCrm:      { cls: 'crm',     k: 'Beeline Active / No RC Data' },
+    addBadge:    { cls: 'info',    k: 'Add Badge in CRM' },
+    addCrm:      { cls: 'crm',     k: 'Beeline Active / No CRM Data' },
     checkRegion: { cls: 'neutral', k: 'Check Region' }
   };
 
@@ -142,6 +154,8 @@
     st.assignmentIdCol = ids.assignmentIdCol;
     st.badgeCol  = pickCol(headers, DETECT[side].badge);
     st.nameCol   = pickCol(headers, DETECT[side].name);
+    st.firstCol  = pickCol(headers, DETECT[side].first || []);
+    st.lastCol   = pickCol(headers, DETECT[side].last || []);
     st.statusCol = pickCol(headers, DETECT[side].status);
     st.pcCol     = pickCol(headers, DETECT[side].pc);
     st.startCol  = pickCol(headers, DETECT[side].start);
@@ -150,8 +164,224 @@
     st.endReasonCol = pickCol(headers, DETECT[side].endReason || []);
     st.empCol = pickCol(headers, DETECT[side].emp || []);
     st.phoneCol = pickCol(headers, DETECT[side].phone || []);
+    // The CRM's own number for an assignment. Not the badge, and not an RC
+    // record id: it is what says two rows on two days are the same row.
+    st.assignNumCol = side === 'crm' ? pickCol(headers, ASSIGN_NUM) : -1;
     if (overrides) { for (var k in overrides) { if (overrides[k] !== undefined) st[k] = overrides[k]; } }
     return st;
+  }
+
+  /* ---------- the name on a row ----------
+     RC wrote one column, "Person Placed Name", as "First Last". The Dynamics CRM
+     view writes three: "Employee" ("Jennifer S Sandoval Garcia", with a middle
+     initial and any suffix) plus "First Name" and "Last Name".
+
+     The two halves win when both are there. Measured against the last RC file,
+     First + Last reproduces RC's spelling exactly for 1143 of 1266 shared
+     badges; "Employee" manages 624, and its trailing "Jr." / "Sr." becomes the
+     surname for every key built from the last word. Every name join downstream
+     (PTO forms, the attendance tab, the timeclock bridge) was tuned on RC's
+     form, so that is the one to keep.
+
+     A hand-built state with no firstCol/lastCol falls through to nameCol, and
+     so does a row whose halves are both blank. */
+  function cellText(v) { return v == null ? '' : String(v).replace(/\s+/g, ' ').trim(); }
+  function rowName(st, row) {
+    if (!st || !row) return '';
+    if (st.firstCol >= 0 && st.lastCol >= 0) {
+      var both = (cellText(row[st.firstCol]) + ' ' + cellText(row[st.lastCol])).trim();
+      if (both) return both;
+    }
+    return st.nameCol >= 0 && row[st.nameCol] != null ? String(row[st.nameCol]).trim() : '';
+  }
+  /* What to call the name source on screen: one header, or the two it is built from. */
+  function nameSourceLabel(st) {
+    if (!st) return '';
+    if (st.firstCol >= 0 && st.lastCol >= 0) return st.headers[st.firstCol] + ' + ' + st.headers[st.lastCol];
+    return st.nameCol >= 0 ? st.headers[st.nameCol] : '';
+  }
+
+  /* ---------- a file that came through short ----------
+     The CRM file is pulled out of a saved view by a script, and CRM sometimes
+     answers with only part of a view. Nothing about a short file looks wrong --
+     it parses, it reconciles -- and everybody it left out turns into "active in
+     Beeline, not in the CRM" for every branch at once.
+
+     So a file is measured against the one it would replace. Day to day the
+     roster moves by a few percent; losing two fifths of it overnight is a bad
+     pull, not a bad week. A small file is never judged, because a handful of
+     rows halves on an ordinary Tuesday. */
+  var SHRINK_FLOOR = 0.6;
+  var SHRINK_MIN_ROWS = 100;
+  function countPeople(st) {
+    var n = 0;
+    if (!st || !st.aoa) return n;
+    st.aoa.slice(st.headerRow + 1).forEach(function (row) {
+      if (!row) return;
+      if (st.activeOnly && st.statusCol >= 0 && !isActive(row[st.statusCol])) return;
+      var badge = st.badgeCol >= 0 ? normBadge(row[st.badgeCol]) : '';
+      if (badge !== '' || rowName(st, row) !== '') n++;
+    });
+    return n;
+  }
+  function shrinkCheck(before, after) {
+    before = Number(before) || 0; after = Number(after) || 0;
+    var least = before >= SHRINK_MIN_ROWS ? Math.ceil(before * SHRINK_FLOOR) : 0;
+    return { ok: after >= least, before: before, after: after, least: least };
+  }
+
+  /* ---------- who left the CRM since the last file ----------
+     The CRM view lists who is active. It has no counterpart for who ended, so an
+     end is read the only way it can be: somebody on yesterday's file who is not
+     on today's.
+
+     A row is still there if anything that identifies it is still there. Its
+     assignment number, so a corrected or newly keyed badge is not an end. Its
+     badge, so an assignment re-entered under a new number is not one either.
+     With neither, the employee number, and failing that the name.
+
+     Two files are only compared when they are the same report. The last RC
+     export has no assignment numbers and the CRM view does; everybody whose
+     badge was keyed differently in the two systems would read as having ended
+     on the day of the switch. */
+  var ASSIGN_NUM = [/^assignment\s*(?:number|num|no\.?|#)$/i];
+  var ENDED_KEEP_DAYS = 90;
+  function listPeople(st) {
+    var out = [];
+    if (!st || !st.aoa) return out;
+    var cell = function (row, col) { return col >= 0 ? normBadge(row[col]) : ''; };
+    st.aoa.slice(st.headerRow + 1).forEach(function (row) {
+      if (!row) return;
+      if (st.activeOnly && st.statusCol >= 0 && !isActive(row[st.statusCol])) return;
+      var badge = cell(row, st.badgeCol), name = rowName(st, row);
+      if (badge === '' && name === '') return;
+      out.push({ badge: badge, name: name, emp: cell(row, st.empCol), assignment: cell(row, st.assignNumCol) });
+    });
+    return out;
+  }
+  function sameReport(prevSt, nextSt) {
+    if (!prevSt || !nextSt || !prevSt.aoa || !nextSt.aoa) return false;
+    return (prevSt.assignNumCol >= 0) === (nextSt.assignNumCol >= 0);
+  }
+  /* Returns a test: is this person (a row, or a ledger entry) on the file? */
+  function presenceIn(st) {
+    var an = {}, badges = {}, emps = {}, names = {};
+    listPeople(st).forEach(function (p) {
+      if (p.assignment) an[p.assignment] = true;
+      if (p.badge) badges[p.badge] = true;
+      if (p.emp) emps[p.emp] = true;
+      var nk = normalizeNameForMatch(p.name);
+      if (nk) names[nk] = true;
+    });
+    return function (p) {
+      if (p.assignment && an[p.assignment]) return true;
+      if (p.badge && badges[p.badge]) return true;
+      if (p.assignment || p.badge) return false;
+      if (p.emp) return !!emps[p.emp];
+      var nk = normalizeNameForMatch(p.name);
+      return !!(nk && names[nk]);
+    };
+  }
+  function personKey(p) {
+    return p.assignment ? 'a:' + p.assignment : p.badge ? 'b:' + p.badge :
+      p.emp ? 'e:' + p.emp : 'n:' + normalizeNameForMatch(p.name);
+  }
+  function removedSince(prevSt, nextSt) {
+    if (!sameReport(prevSt, nextSt)) return [];
+    var present = presenceIn(nextSt), seen = {};
+    return listPeople(prevSt).filter(function (p) {
+      var k = personKey(p);
+      if (seen[k] || present(p)) return false;
+      seen[k] = true;
+      return true;
+    });
+  }
+  function dayNumber(key) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key || ''));
+    return m ? Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000) : null;
+  }
+  /* The running list of who has left, carried from one file to the next, because
+     once today's file replaces yesterday's the difference between them is gone.
+
+     opts.today is the day this file arrived (YYYY-MM-DD) and becomes the end
+     date: the first day somebody was missing, which is the day after a weekday
+     end and the Monday after a weekend one. opts.lastSeen is the day the file
+     being replaced arrived.
+
+     Somebody who comes back is taken off, which is what undoes a pull that came
+     through a few rows short. An entry is dropped after ENDED_KEEP_DAYS; by then
+     the Beeline assignment has been ended or the question has been answered. */
+  function updateEndedLedger(ledger, prevSt, nextSt, opts) {
+    opts = opts || {};
+    var today = dayNumber(opts.today) === null ? '' : String(opts.today);
+    var people = ledger && Array.isArray(ledger.people) ? ledger.people : [];
+    var present = nextSt && nextSt.aoa ? presenceIn(nextSt) : function () { return false; };
+    var returned = 0, pruned = 0, have = {};
+    var kept = people.filter(function (p) {
+      if (!p || typeof p !== 'object') return false;
+      if (present(p)) { returned++; return false; }
+      var then = dayNumber(p.endDate), now = dayNumber(today);
+      if (then !== null && now !== null && now - then > ENDED_KEEP_DAYS) { pruned++; return false; }
+      have[personKey(p)] = true;
+      return true;
+    });
+    var added = [];
+    removedSince(prevSt, nextSt).forEach(function (p) {
+      var k = personKey(p);
+      if (have[k]) return;
+      have[k] = true;
+      var rec = { badge: p.badge, assignment: p.assignment, emp: p.emp, name: p.name,
+        endDate: today, lastSeen: dayNumber(opts.lastSeen) === null ? '' : String(opts.lastSeen) };
+      kept.push(rec);
+      added.push(rec);
+    });
+    return { ledger: { people: kept }, added: added, returned: returned, pruned: pruned,
+      compared: sameReport(prevSt, nextSt) };
+  }
+  /* The ledger in the shape reconcile() looks people up in. A name is only
+     offered as a match when nobody of that name is still on the file: somebody
+     who moved from one assignment to another has left a row behind without
+     having left. */
+  function endedIndexFromLedger(ledger, crmSt) {
+    var byBadge = {}, byName = {};
+    var people = ledger && Array.isArray(ledger.people) ? ledger.people : [];
+    var stillHere = {};
+    listPeople(crmSt).forEach(function (p) {
+      var nk = normalizeNameForMatch(p.name);
+      if (nk) stillHere[nk] = true;
+    });
+    people.forEach(function (p) {
+      if (!p) return;
+      var end = parseDateVal(p.endDate);
+      var rec = { endDate: end, endReason: '', name: p.name || '', emp: p.emp || '',
+        lastSeen: parseDateVal(p.lastSeen), removed: true };
+      var newer = function (existing) { return !existing || (end && (!existing.endDate || end > existing.endDate)); };
+      if (p.badge && newer(byBadge[p.badge])) byBadge[p.badge] = rec;
+      var nk = normalizeNameForMatch(p.name);
+      if (nk && !stillHere[nk] && newer(byName[nk])) byName[nk] = rec;
+    });
+    return { byBadge: byBadge, byName: byName, has: people.length > 0 };
+  }
+  /* reconcile() takes an "Ended" sheet, an index already built, or several of
+     either. Where two sources name the same person the later end wins. */
+  function asEndedIndex(x) {
+    if (!x) return { byBadge: {}, byName: {}, has: false };
+    if (Array.isArray(x)) {
+      return x.map(asEndedIndex).reduce(function (a, b) {
+        var out = { byBadge: {}, byName: {}, has: a.has || b.has };
+        ['byBadge', 'byName'].forEach(function (side) {
+          [a, b].forEach(function (src) {
+            Object.keys(src[side]).forEach(function (k) {
+              var cur = out[side][k], rec = src[side][k];
+              if (!cur || (rec.endDate && (!cur.endDate || rec.endDate > cur.endDate))) out[side][k] = rec;
+            });
+          });
+        });
+        return out;
+      }, { byBadge: {}, byName: {}, has: false });
+    }
+    if (x.byBadge && x.byName) return x;
+    return buildEndedIndex(x);
   }
 
   /* ---------- normalize ---------- */
@@ -448,7 +678,7 @@
       if (st.activeOnly && st.statusCol !== -1 && !isActive(row[st.statusCol])) return;
       var region = st.pcCol !== -1 ? regionOf(row[st.pcCol]) : '';
       if (st.pcCol !== -1 && st.selectedRegions && !st.selectedRegions.has(region)) return;
-      var name = st.nameCol !== -1 && row[st.nameCol] != null ? String(row[st.nameCol]).trim() : '';
+      var name = rowName(st, row);
       var start = st.startCol !== -1 ? parseDateVal(row[st.startCol]) : null;
       var acct = st.accountCol !== -1 ? parseCrmAccount(row[st.accountCol]) : null;
       var emp = st.empCol !== -1 && row[st.empCol] != null ? String(row[st.empCol]).trim() : '';
@@ -505,7 +735,7 @@
     endedSt.aoa.slice(endedSt.headerRow + 1).forEach(function (row) {
       if (!row) return;
       var badge = normBadge(row[endedSt.badgeCol]);
-      var name = endedSt.nameCol !== -1 && row[endedSt.nameCol] != null ? String(row[endedSt.nameCol]).trim() : '';
+      var name = rowName(endedSt, row);
       var end = endedSt.endCol !== -1 ? parseDateVal(row[endedSt.endCol]) : null;
       var reason = endedSt.endReasonCol !== -1 && row[endedSt.endReasonCol] != null ? String(row[endedSt.endReasonCol]).trim() : '';
       var emp = endedSt.empCol !== -1 && row[endedSt.empCol] != null ? String(row[endedSt.empCol]).trim() : '';
@@ -547,7 +777,7 @@
       var badge = st.badgeCol !== -1 ? normBadge(row[st.badgeCol]) : '';
       if (badge !== '') return;
       if (st.activeOnly && st.statusCol !== -1 && !isActive(row[st.statusCol])) return;
-      var name = st.nameCol !== -1 && row[st.nameCol] != null ? String(row[st.nameCol]).trim() : '';
+      var name = rowName(st, row);
       if (name === '') return;
       rows.push({ id: id++, name: name });
     });
@@ -581,7 +811,7 @@
     var beeFull = buildFullBeelineLookup(beeSt);
     // Map each RC location to the Beeline market name, learned from shared badges.
     var cityMarkets = learnCityMarkets(crmSt, beeFull);
-    var endedIndex = buildEndedIndex(endedSt);   // optional RC "Ended" report
+    var endedIndex = asEndedIndex(endedSt);   // who ended: a sheet, the ledger, or both
     var all = new Set(Array.from(bi.map.keys()).concat(Array.from(ci.map.keys())));
     var records = [];
     all.forEach(function (badge) {
@@ -643,26 +873,26 @@
           r.action = 'endCrm';
           r.reason = 'Beeline shows this assignment as ' + full.status +
             (full.end ? (' (ended ' + fmtDate(full.end) + ')') : (full.start ? (' (started ' + fmtDate(full.start) + ')') : '')) +
-            '. Recommend ending it in RC.';
+            '. Recommend ending it in CRM.';
         } else if (full && full.status && full.status.toLowerCase() === 'active' && beeSt.pcCol !== -1 && selRegions && !selRegions.has(full.region)) {
           r.action = 'checkRegion';
-          r.reason = 'Active in Beeline under "' + full.region + '", outside the selected market(s). Confirm this is the right market or update RC.';
+          r.reason = 'Active in Beeline under "' + full.region + '", outside the selected market(s). Confirm this is the right market or update CRM.';
         } else {
           r.action = 'addBeeline';
-          r.reason = 'No record of this badge in Beeline (any status or market). Confirm still active and add to Beeline, or end in RC if the placement ended.';
+          r.reason = 'No record of this badge in Beeline (any status or market). Confirm still active and add to Beeline, or end in CRM if the placement ended.';
           var age1 = daysAgo(r.crmStart);
-          if (age1 != null && age1 > CRM_STALE_DAYS) r.reason += ' RC start date is ' + age1 + ' days old, worth verifying.';
+          if (age1 != null && age1 > CRM_STALE_DAYS) r.reason += ' CRM start date is ' + age1 + ' days old, worth verifying.';
         }
       } else { // onlyBee
         var m = nameMatches.get(r.badge);
         if (m) {
           r.action = 'addBadge';
-          r.reason = 'Likely already in RC as "' + m.crmName + '" with no badge on file (' + Math.round(m.score * 100) + '% name match). Suggested badge: ' + r.badge + '.';
+          r.reason = 'Likely already in CRM as "' + m.crmName + '" with no badge on file (' + Math.round(m.score * 100) + '% name match). Suggested badge: ' + r.badge + '.';
         } else {
           r.action = 'addCrm';
-          r.reason = 'Active in Beeline, but not in the RC active-assignment export. Because RC only lists active assignments, this is either a new placement to add to RC, or an assignment that has already ended in RC and should be ended in Beeline. Verify in RC.';
+          r.reason = 'Active in Beeline, but not in the CRM active-assignment export. Because CRM only lists active assignments, this is either a new placement to add to CRM, or an assignment that has already ended in CRM and should be ended in Beeline. Verify in CRM.';
           var age2 = daysAgo(r.beeStart);
-          if (age2 != null && age2 <= BEE_RECENT_DAYS) r.reason += ' Started recently, so it may just be pending entry in RC.';
+          if (age2 != null && age2 <= BEE_RECENT_DAYS) r.reason += ' Started recently, so it may just be pending entry in CRM.';
         }
       }
       r.person = r.crmName || r.beeName;
@@ -684,9 +914,9 @@
       c.reason = 'Active in Beeline under badge ' + b.badge +
         (b.market ? (' (' + b.market + ')') : '') +
         (b.beeStart ? (', started ' + fmtDate(b.beeStart)) : '') +
-        ', but RC still has badge ' + c.badge +
+        ', but CRM still has badge ' + c.badge +
         (oldFull && oldFull.end ? (' which expired in Beeline ' + fmtDate(oldFull.end)) : '') +
-        '. Same person (' + Math.round(p.score * 100) + '% name match) — update the badge in RC from ' +
+        '. Same person (' + Math.round(p.score * 100) + '% name match) — update the badge in CRM from ' +
         c.badge + ' to ' + b.badge + '.';
       mergedBeeBadges[b.badge] = 1;
     });
@@ -712,9 +942,14 @@
         r.endDate = hit.endDate;
         r.endReason = hit.endReason;
         if (!r.empNumber && hit.emp) r.empNumber = hit.emp;
-        r.reason = 'Active in Beeline, but ended in RC' +
-          (hit.endDate ? (' on ' + fmtDate(hit.endDate)) : '') +
-          (hit.endReason ? (' (reason: ' + hit.endReason + ')') : '') +
+        r.reason = (hit.removed
+          ? 'Active in Beeline, but no longer on the CRM actives list' +
+            (hit.endDate ? (hit.lastSeen && hit.lastSeen < hit.endDate
+              ? ' (dropped off between ' + fmtDate(hit.lastSeen) + ' and ' + fmtDate(hit.endDate) + ')'
+              : ' (first missing ' + fmtDate(hit.endDate) + ')') : '')
+          : 'Active in Beeline, but ended in CRM' +
+            (hit.endDate ? (' on ' + fmtDate(hit.endDate)) : '') +
+            (hit.endReason ? (' (reason: ' + hit.endReason + ')') : '')) +
           '. Recommend ending it in Beeline.' +
           (via === 'name' ? ' (matched by name)' : '');
       });
@@ -742,6 +977,18 @@
     detectHeaderRow: detectHeaderRow,
     pickCol: pickCol,
     buildState: buildState,
+    rowName: rowName,
+    nameSourceLabel: nameSourceLabel,
+    SHRINK_FLOOR: SHRINK_FLOOR,
+    SHRINK_MIN_ROWS: SHRINK_MIN_ROWS,
+    countPeople: countPeople,
+    shrinkCheck: shrinkCheck,
+    ENDED_KEEP_DAYS: ENDED_KEEP_DAYS,
+    listPeople: listPeople,
+    sameReport: sameReport,
+    removedSince: removedSince,
+    updateEndedLedger: updateEndedLedger,
+    endedIndexFromLedger: endedIndexFromLedger,
     normBadge: normBadge,
     isActive: isActive,
     regionOf: regionOf,

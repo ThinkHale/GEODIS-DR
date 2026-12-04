@@ -107,7 +107,7 @@ const names = () => $$('tbody tr').map(r => r.textContent);
   const txt = d.body.textContent;
   t('the EID is labelled as such', txt.indexOf('EID') !== -1 && txt.indexOf('20750899') !== -1);
   t('and explained, because the workbook uses the word for something else',
-    txt.indexOf('Legacy Contact ID in RC') !== -1);
+    txt.indexOf('Employee Number in CRM') !== -1);
   t('the badge is named as Beeline’s', txt.indexOf('Beeline badge') !== -1);
   t('and the WFM id is called the timeclock id',
     txt.indexOf('Timeclock id') !== -1 && txt.indexOf('80-AAWAY1') !== -1);

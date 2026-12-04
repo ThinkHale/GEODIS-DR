@@ -146,7 +146,11 @@
     connectFor: '', connectQuery: '', connectKind: 'timeoff',
     payroll: { periods: [], week: '', period: null, tab: initialPayrollTab, loading: false,
       discrepancyStatus: 'all', discrepancyLocation: 'all', missingDate: false,
-      afterCloseOnly: false, review: 'all' },
+      afterCloseOnly: false, review: 'all',
+      // Unreviewed hour changes on closed weeks, from the daily timesheet report.
+      // Held here rather than in stores: they come from their own source and a
+      // reload of the collections must not wipe them.
+      openChanges: [] },
     plx: { sync: null, busy: false, note: '' },   // the last PLX workbook uploaded
     // Meeting Prep: which window is compared, and the comparison the server sent.
     meeting: { range: 'last', from: '', data: null, loading: false, error: '', copied: '' },
@@ -753,7 +757,7 @@
       data: ['Data', 'Workforce reports and exports'],
       settings: ['Settings', 'Accounts, locations and shifts'],
       requisitions: ['Beeline Requests', 'Staffing demand and fulfillment'],
-      reconciliation: ['Assignment Reconciliation', 'Beeline ⇆ RC active-assignment crosscheck']
+      reconciliation: ['Assignment Reconciliation', 'Beeline ⇆ CRM active-assignment crosscheck']
     };
     var x = labels[state.view] || labels.overview;
     var mkts = markets();
@@ -1118,17 +1122,24 @@
      which case EVERY link in the tool is off and an administrator has to fix it
      once; or this particular record carries no assignment id. Saying which is
      the difference between a setting somebody changes and a mystery. */
+  /* RC is gone, and the CRM export that replaced it carries no record ids at
+     all. Once that is the roster, "no id on this record" is true of everybody
+     and "set the base URL" is advice that links nothing -- so both go quiet
+     unless at least one profile still has an id a link could be built from. */
+  function rosterHasRecordIds() {
+    return allProfiles().some(function (p) { return !!(p.contactId || p.assignmentId); });
+  }
   function rcAssignmentCell(p) {
     var link = rcAssignmentLink(p, 'Open assignment in RC');
     if (link) return '<div class="sub">' + link + '</div>';
     // The missing base URL is reported once for the page, not once per row.
-    if (!rcBase()) return '';
+    if (!rcBase() || !rosterHasRecordIds()) return '';
     return '<div class="sub">No RC assignment id on this record</div>';
   }
   /* Said once, where the links would have been. Only to somebody who can act on
      it -- an administrator sets it, and it is in Settings, not on this page. */
   function rcLinksOffNote() {
-    if (rcBase() || !showsProvenance()) return '';
+    if (rcBase() || !showsProvenance() || !rosterHasRecordIds()) return '';
     return '<div class="warn-banner"><strong>Links into RC are switched off</strong>' +
       '<p>No RC base URL is set, so nothing in the tool can link to a contact or an assignment — ' +
       'including the assignment links on these tasks. An administrator sets it once under ' +
@@ -1147,7 +1158,7 @@
      to keep. */
   function statusChip(p) {
     if (p.former) {
-      return '<span class="status closed" title="No longer in the RC / Beeline reconciliation. ' +
+      return '<span class="status closed" title="No longer in the CRM / Beeline reconciliation. ' +
         'Their records are kept and can still be added to.">Former</span>';
     }
     return '<span class="status ' + (p.status === 'Ended' ? 'closed' : '') + '">' + esc(p.status) + '</span>';
@@ -1273,7 +1284,7 @@
     });
 
     var t = trend();
-    var stale = staleNote(state.updatedAt, 'The RC / Beeline roster') +
+    var stale = staleNote(state.updatedAt, 'The CRM / Beeline roster') +
       staleNote(state.plx.sync && state.plx.sync.syncedAt, 'The PLX workbook');
     var requested = reqRows.concat(otherReqRows).reduce(function (n, r) {
       return n + Number(r.requested == null ? r.openings || 0 : r.requested || 0);
@@ -1608,7 +1619,7 @@
         p.timeOff.filter(function (t) { return TimeOffCore.needsAction(t.status); }).length + ' awaiting action') +
       (p.transitionAssociate ? metric('Transition PTO', p.transitionPtoBalance.toFixed(2) + ' hrs',
         'Original imported balance ' + p.transitionPtoInitial.toFixed(2) + ' hrs', p.transitionPtoBalance ? 'green' : 'orange') : '') +
-      metric('Assignment', p.status, p.status === 'Ended' && p.endDate ? 'Ended ' + esc(formatDate(p.endDate)) : 'Per RC / Beeline snapshot') +
+      metric('Assignment', p.status, p.status === 'Ended' && p.endDate ? 'Ended ' + esc(formatDate(p.endDate)) : 'Per CRM / Beeline snapshot') +
       '</div>' +
 
       '<div class="suite-grid"><div class="suite-stack">' +
@@ -1639,12 +1650,12 @@
       schedulePanel(p) +
       '<section class="suite-panel"><div class="suite-panel-head"><h2>Assignment &amp; reconciliation</h2></div>' +
       '<dl class="detail-list">' +
-      '<dt>EID</dt><dd>' + (p.empNumber ? '<b>' + esc(p.empNumber) + '</b> <span class="sub">Legacy Contact ID in RC</span>'
-        : '<span class="warn-text">Not on the RC record</span>') + '</dd>' +
+      '<dt>EID</dt><dd>' + (p.empNumber ? '<b>' + esc(p.empNumber) + '</b> <span class="sub">Employee Number in CRM</span>'
+        : '<span class="warn-text">Not on the CRM record</span>') + '</dd>' +
       detail('Beeline badge', p.badge) +
       (p.timeclockId ? detail('Timeclock id', p.timeclockId) : '') +
       '<dt>Mobile</dt><dd>' + phoneCell(p, { edit: true }) + '</dd>' +
-      detail('RC start', p.crmStart ? formatDate(p.crmStart) : '') + detail('Beeline start', p.beeStart ? formatDate(p.beeStart) : '') +
+      detail('CRM start', p.crmStart ? formatDate(p.crmStart) : '') + detail('Beeline start', p.beeStart ? formatDate(p.beeStart) : '') +
       detail('End date', p.endDate ? formatDate(p.endDate) : '') + detail('End reason', p.endReason) +
       detail('Market', p.market + (p.marketVerified ? '' : ' (inferred)')) +
       detail('Recommended action', p.actionLabel) +
@@ -3566,7 +3577,32 @@
       },
       detailOf: function (r) { return r.details || ''; },
       statusLabelOf: function (r) { return PayrollCore.pipeline.statusMeta(r.status).label; }
+    })).concat(TasksCore.fromRecords(hourChangeRecords(), {
+      kind: 'payroll', sourceKind: 'hourChanges', source: 'Beeline hours',
+      hours: TasksCore.kindMeta('payroll').hours,
+      // Everything on the list is unreviewed; reviewing it takes it off.
+      needsAction: function () { return true; },
+      titleOf: function (r) {
+        return 'Hours changed · ' + (r.name || r.badge || r.key || 'unknown') + ' · week ending ' + r.weekEnding +
+          ' · ' + (r.delta > 0 ? '+' : '') + r.delta + ' (' + r.from + ' to ' + r.to + ')';
+      },
+      detailOf: function (r) {
+        return (r.beelineAt ? 'In Beeline ' + PayrollCore.shortDay(r.beelineAt) + '. ' : '') +
+          'Check it against what was paid, then mark it reviewed on Payroll › Beeline hours.';
+      },
+      statusLabelOf: function () { return 'Needs review'; }
     }));
+  }
+  /* The open hour changes in the shape a derived task is built from. The time
+     it landed in Beeline is renamed so derive() does not take it for the time
+     the task was raised: the clock starts when the suite saw it. */
+  function hourChangeRecords() {
+    return (state.payroll.openChanges || []).map(function (c) {
+      return { id: c.id, badge: c.badge || '', name: c.name || '', key: c.key || '',
+        market: c.market || '', location: c.location || '', weekEnding: c.weekEnding || '',
+        from: c.from, to: c.to, delta: c.delta, beelineAt: c.submittedAt || '',
+        status: 'Needs review', createdAt: c.at || '', updatedAt: c.at || '' };
+    });
   }
   /* Every task, stored and derived, with the market filter applied.
 
@@ -3615,7 +3651,8 @@
   var TASK_SOURCES = [
     ['hand', 'Raised by hand'],
     ['timeoff', 'From Time Off'],
-    ['discrepancies', 'From Payroll']
+    ['discrepancies', 'From Payroll'],
+    ['hourChanges', 'From Beeline hours']
   ];
   function taskSourceOf(t) { return t.derived ? (t.sourceKind || 'derived') : 'hand'; }
 
@@ -4056,16 +4093,17 @@
         changes.slice(0, MAX_ROWS).map(function (c) {
           var p = profile(c.badge);
           var review = reviews[PayrollCore.changeKey(c)];
-          return '<tr class="' + (c.afterClose ? 'cov-row bad' : '') + '"><td>' +
+          return '<tr id="record-' + esc(PayrollCore.changeKey(c)) + '" tabindex="-1" class="' + (c.afterClose ? 'cov-row bad' : '') + '"><td>' +
             (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(p.name) + '</div>'
-               : '<div class="name">' + esc(c.name || c.badge) + '</div>') +
-            '<div class="sub">' + (idLine(profile(c.badge)) || esc(c.badge)) + '</div></td>' +
+               : '<div class="name">' + esc(c.name || c.badge || c.key) + '</div>') +
+            '<div class="sub">' + (idLine(profile(c.badge)) || esc(c.badge || c.key || '')) + '</div></td>' +
             '<td><span class="cov-status ' + (c.kind === 'removed' ? 'bad' : c.kind === 'added' ? 'warn' : '') + '">' +
             esc(c.kind) + '</span>' + (c.afterClose ? '<span class="cov-flag bad">after close</span>' : '') + '</td>' +
             '<td>' + esc(c.from) + '</td><td>' + esc(c.to) + '</td>' +
             '<td class="' + (c.delta > 0 ? 'delta-up' : c.delta < 0 ? 'delta-down' : '') + '">' +
             (c.delta > 0 ? '+' : '') + esc(c.delta) + '</td>' +
-            '<td>' + esc(shortWhen(c.at)) + '</td><td>' +
+            '<td>' + esc(shortWhen(c.at)) +
+            (c.submittedAt ? '<div class="sub">in Beeline ' + esc(PayrollCore.shortDay(c.submittedAt)) + '</div>' : '') + '</td><td>' +
             (review ? '<span class="status">Reviewed</span><div class="sub">' + esc(review.by || '') + ' · ' +
               esc(shortWhen(review.at)) + '</div>' + (review.note ? '<div class="sub">' + esc(review.note) + '</div>' : '') +
               (mayEdit() ? '<button type="button" class="suite-btn tiny" data-payroll-review="' +
@@ -4238,7 +4276,7 @@
     if (!gaps.missing.length && !gaps.pending.length) return '';
     return '<section class="suite-panel">' +
       '<div class="suite-panel-head"><h2>On the roster, not attached to the workbook</h2></div>' +
-      '<p class="perf-note">These have an RC assignment but no row the workbook can be matched to, so they ' +
+      '<p class="perf-note">These have a CRM assignment but no row the workbook can be matched to, so they ' +
       'carry no site and no shift and sit in no headcount block. Connecting cannot fix it — there is ' +
       'nothing to connect them to. They need <b>adding to the site\u2019s HC tab</b> in the workbook.' +
       (gaps.pending.length ? ' A further <b>' + gaps.pending.length + '</b> are named on the workbook under ' +
@@ -5659,7 +5697,7 @@
      before any re-render wipes the shell. */
   function reconciliation() {
     return staleNote(state.plx.sync && state.plx.sync.syncedAt, 'The PLX workbook') +
-      staleNote(state.updatedAt, 'The RC / Beeline roster') +
+      staleNote(state.updatedAt, 'The CRM / Beeline roster') +
       plxBar() + '<div id="recon-mount"></div>';
   }
 
@@ -6675,6 +6713,16 @@
       key: key, reviewed: reviewed, note: note || '', by: actor.name || actor.id || ''
     }).then(function () { return SuiteData.loadPayrollPeriod(state.payroll.week); }).then(function (period) {
       state.payroll.period = period;
+      // Reviewing is what finishes the task; un-reviewing brings it back.
+      if (reviewed) {
+        state.payroll.openChanges = (state.payroll.openChanges || []).filter(function (c) { return c.id !== key; });
+      } else {
+        var back = ((period && period.changes) || []).filter(function (c) { return PayrollCore.changeKey(c) === key; })[0];
+        if (back && back.afterClose && !(state.payroll.openChanges || []).some(function (c) { return c.id === key; })) {
+          state.payroll.openChanges = (state.payroll.openChanges || []).concat([Object.assign({ id: key }, back)]);
+        }
+      }
+      invalidateTasks();
       state.shell.announcement = reviewed ? 'Payroll change marked reviewed.' : 'Payroll review cleared.';
       closeDialog(); render(); return true;
     }).catch(function (err) {
@@ -6745,7 +6793,7 @@
     payroll: 'Payroll issues escalate after ' + TasksCore.kindMeta('payroll').hours + ' hours, not the usual 48.',
     attendance: 'Recorded here so it is not forgotten. The occurrence itself still belongs on the PLX workbook.',
     status: 'For chasing a system that disagrees about somebody. The current reading is filled in from the reconciliation.',
-    terminate: 'Closes itself when the next RC assignment run shows the assignment ended.',
+    terminate: 'Closes itself when the next CRM assignment run shows the assignment ended.',
     system: 'Closes itself when the person appears in the system it is about.'
   };
   function taskKindNote(kind) { return TASK_KIND_NOTES[kind] || ''; }
@@ -7110,6 +7158,25 @@
         if (sourceRecord && isCompletedRequest(sourceRecord)) state.timeoff.showCompleted = true;
       }
       if (sourcePanel === 'payroll') state.payroll.tab = 'discrepancies';
+      var hourChange = sourcePanel === 'payroll' && (state.payroll.openChanges || [])
+        .filter(function (c) { return c.id === sourceId; })[0];
+      if (hourChange) {
+        // An hour change lives on its week in the Beeline hours tab.
+        state.payroll.tab = 'hours';
+        state.payroll.review = 'all';
+        state.payroll.afterCloseOnly = false;
+        go('payroll', undefined, { keepQuery: true, record: sourceId });
+        var openIt = function () {
+          return openPayrollWeek(hourChange.weekEnding).then(function () {
+            var row = document.getElementById('record-' + sourceId);
+            if (row) { row.scrollIntoView({ block: 'center' }); row.focus(); }
+          });
+        };
+        if (state.payroll.periods.length) openIt();
+        else SuiteData.loadPayrollPeriods().then(function (periods) { state.payroll.periods = periods; return openIt(); })
+          .catch(function () { loadPayrollIndex(); });
+        return;
+      }
       go(sourcePanel, undefined, { keepQuery: true, record: sourceId });
       setTimeout(function () {
         var target = document.getElementById('record-' + sourceId);
@@ -7680,7 +7747,7 @@
       id: id, kind: spec.kind,
       title: spec.verb + ' ' + (p ? p.name : rec.name || rec.badge || 'this associate'),
       detail: 'Marked ' + rec.disposition + ' on the on-premise check for ' + date +
-        (rec.reason ? ' — ' + rec.reason : '') + '. Ends in RC and Beeline both.',
+        (rec.reason ? ' — ' + rec.reason : '') + '. Ends in CRM and Beeline both.',
       badge: rec.badge || '', name: p ? p.name : (rec.name || ''),
       market: p ? (p.market || '') : '', location: p ? (p.locationLabel || '') : '',
       source: 'On-premise check', sourceKind: 'coverage', sourceId: rec.key
@@ -8321,6 +8388,12 @@
     syncLoads.push(SuiteData.loadPlxSync(workbookMarket()).then(function (sync) {
       state.plx.sync = sync;
       if (state.view === 'reconciliation') render();
+    }).catch(function () { render(); }));
+
+    syncLoads.push(SuiteData.loadOpenHourChanges().then(function (changes) {
+      state.payroll.openChanges = changes || [];
+      invalidateTasks();
+      render();
     }).catch(function () { render(); }));
 
     syncLoads.push(SuiteData.loadReqSync().then(function (sync) {

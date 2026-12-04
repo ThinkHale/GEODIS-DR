@@ -324,7 +324,7 @@ const upload = (kind, aoa, name) => {
   t('naming the person', term.title.indexOf('Ben Ortiz') !== -1);
   t('and what has to happen', term.title.indexOf('End the assignment') !== -1);
   t('with the detail saying where it came from', term.detail.indexOf('on-premise check') !== -1);
-  t('and that both systems need it', term.detail.indexOf('RC and Beeline') !== -1);
+  t('and that both systems need it', term.detail.indexOf('CRM and Beeline') !== -1);
   t('it is a terminate task', term.kind === 'terminate');
   t('it starts open, so it persists until somebody finishes it', term.status === 'Open');
 

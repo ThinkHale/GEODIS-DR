@@ -261,7 +261,7 @@
       p.status = 'Ended';
       p.former = true;
       p.actionLabel = 'No longer on the roster';
-      p.actionReason = 'This badge is not in the current RC / Beeline reconciliation, so their ' +
+      p.actionReason = 'This badge is not in the current CRM / Beeline reconciliation, so their ' +
         'assignment has ended in both systems. The records already against them are kept, and ' +
         'more can still be added.';
       byBadge.set(badge, p);
@@ -357,7 +357,7 @@
       if (stored && (storedByBadge || !rc)) {
         p.phone = stored.phone || ''; p.phoneSource = stored.source || ''; p.phoneUpdatedAt = stored.updatedAt || '';
       } else if (rc) {
-        p.phone = rc; p.phoneSource = 'RC assignment'; p.phoneUpdatedAt = '';
+        p.phone = rc; p.phoneSource = 'CRM assignment'; p.phoneUpdatedAt = '';
       }
       /* Candidates in confidence order: rosterKey()'s own answer first, so a
          person who matches today matches by exactly the route they take now.
@@ -771,6 +771,11 @@
   function savePayrollReview(week, review) {
     return post('payroll=1&week=' + encodeURIComponent(week), { review: review });
   }
+  /* Hour changes on closed weeks that nobody has reviewed: each is a task. */
+  function loadOpenHourChanges() {
+    return getJsonSource('openHourChanges', API + '?payroll=1&open=1',
+      function (d) { return Array.isArray(d.changes) ? d.changes : []; });
+  }
 
   function loadCoverageDates() {
     return getJsonSource('coverageDates', API + '?coverage=1', function (d) { return d.dates || []; });
@@ -845,6 +850,7 @@
     loadPayrollPeriod: loadPayrollPeriod,
     savePayrollClose: savePayrollClose,
     savePayrollReview: savePayrollReview,
+    loadOpenHourChanges: loadOpenHourChanges,
     saveCheck: saveCheck,
     saveDocumentation: saveDocumentation
   };

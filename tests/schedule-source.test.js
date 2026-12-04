@@ -103,9 +103,7 @@ const settle = ms => new Promise(r => setTimeout(r, ms));
   t('somebody off the clock is not offered for connecting',
     banner.indexOf('Ghost, Gary') === -1);
   t('but is disclosed as a count', banner.indexOf('1 more are unconnected') !== -1);
-  const status = $('#cov-status');
-  status.value = 'all';
-  status.dispatchEvent(new w.Event('change', { bubbles: true }));
+  $('.filter-row [data-cov-preset="all"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
   await settle(40);
   t('and is still in the table itself', d.querySelector('.suite-table').textContent.indexOf('Ghost, Gary') !== -1);
   t('reading as not scheduled', /Ghost, Gary[\s\S]{0,300}?Not scheduled/.test(d.querySelector('.suite-table').textContent));

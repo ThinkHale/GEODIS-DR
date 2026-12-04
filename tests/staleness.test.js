@@ -69,8 +69,9 @@ const send = updatedAt => d.dispatchEvent(new w.CustomEvent('geodis:records', { 
   send(hoursAgo(3));
   click($('[data-nav="reconciliation"]'));
   t('says so plainly', d.body.textContent.indexOf('No PLX workbook has been uploaded yet') !== -1);
-  t('and tells you where to do it', d.body.textContent.indexOf('On-Premise page') !== -1);
-  t('offering a way there', !!$('.plx-bar [data-nav="coverage"]'));
+  t('and tells you where to do it', d.body.textContent.indexOf('Upload it on On-Premise') !== -1);
+  t('offering a way there', !!$('.workbook-pointer [data-nav="coverage"]'));
+  t('in one line, not a second upload panel', !$('.plx-bar') && !$('.workbook-pointer input[type="file"]'));
   t('and never offers to fetch it from SharePoint', !$('[data-plx-refresh]'));
   t('rather than showing a bare zero', d.body.textContent.indexOf('0 shift tags') === -1);
 
@@ -81,7 +82,7 @@ const send = updatedAt => d.dispatchEvent(new w.CustomEvent('geodis:records', { 
   click($('[data-nav="reconciliation"]'));
   t('the age is shown next to the counts', d.body.textContent.indexOf('40 hours ago') !== -1);
   t('and it is flagged as stale', d.body.textContent.indexOf('PLX workbook is') !== -1);
-  t('the counts are still shown, not hidden', d.body.textContent.indexOf('314') !== -1);
+  t('the one line says which upload it is reconciling against', /Reconciled against the PLX workbook uploaded/.test(d.body.textContent));
 
   // Past two days it switches to days, which reads better than "73 hours".
   plxSync = { syncedAt: hoursAgo(73), shiftTags: 314, sites: 7, openOrders: 20 };

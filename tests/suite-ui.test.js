@@ -94,7 +94,8 @@ click($('[data-profile="1001"]'));
 const txt=d.body.textContent;
 t('identity', txt.includes('Ava Reed') && txt.includes('E1'));
 t('attendance points joined', txt.includes('Attendance points'));
-t('performance score = avg(96,90,99)', txt.includes('95'));
+/* Performance has no data source, so the profile no longer carries a panel for it. */
+t('no Performance panel on the profile', !$$('.suite-panel h2').some(h => /^Performance/.test(h.textContent)));
 t('time off joined', txt.includes('PTO'));
 t('assignment + reconciliation section', txt.includes('Assignment') && txt.includes('Recommended action'));
 t('attendance history table rendered', $$('.suite-table').length>0);
@@ -108,7 +109,7 @@ console.log('— unscored associate shows no invented number —');
 click($('[data-nav="associates"]'));
 t('roster shows "Not scored", never a number nobody measured', d.body.textContent.includes('Not scored'));
 click($('[data-profile="1003"]'));
-t('profile says why there is no score', d.body.textContent.includes('No performance record'));
+t('the profile invents no score either', !d.body.textContent.includes('No performance record'));
 
 console.log('— requisitions: zero-openings guard —');
 click($('[data-nav="requisitions"]'));
@@ -196,7 +197,7 @@ w.GEODISSuite.reload().then(()=>{
   t('coverage percentage is shown', d.body.textContent.includes('Coverage now'));
   t('the loaded file names are shown', d.body.textContent.includes('onprem.csv'));
   t('the as-of instant is shown and editable', !!$('#cov-asof'));
-  t('exceptions are the default filter', $('#cov-status').value==='exceptions');
+  t('exceptions are the default filter', $('.filter-row [data-cov-preset="exceptions"]').getAttribute('aria-pressed')==='true');
   t('the on-shift no-show is listed', d.body.textContent.includes('Nash, Cleo'));
   t('someone on premise with no shift is listed', d.body.textContent.includes('Extra, Eli'));
   t('a person with no schedule row says so', d.body.textContent.includes('no schedule row'));
@@ -212,8 +213,7 @@ w.GEODISSuite.reload().then(()=>{
     $('.cov-unlinked').textContent.includes('not on the clock'));
 
   console.log('— coverage: filters and the roster join —');
-  $('#cov-status').value='all';
-  $('#cov-status').dispatchEvent(new w.Event('change',{bubbles:true}));
+  click($('.filter-row [data-cov-preset="all"]'));
   t('showing everyone brings the working associate back', d.body.textContent.includes('Reed, Ava'));
   t('the completed night shift shows too', d.body.textContent.includes('Vale, Vic'));
   t('a matching employee id links the row to its badge', d.body.textContent.includes('Badge 1001'));

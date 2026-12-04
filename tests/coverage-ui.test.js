@@ -49,6 +49,7 @@ const w = dom.window;
 let copied = '';
 
 let nextAoa = scheduleAoa;
+let storedTasks = [];
 w.XLSX = { read: () => ({ SheetNames: ['s'], Sheets: { s: {} } }), utils: { sheet_to_json: () => nextAoa } };
 w.alert = m => posts.push({ alert: m });
 w.confirm = () => true;
@@ -64,6 +65,11 @@ w.fetch = (url, opt) => {
       if (body.document) { storedDay.documented = storedDay.documented || {}; storedDay.documented[body.document.key] = body.document; }
     }
     if (u.indexOf('schedule=1') !== -1) storedWeek = body;
+    // The server merges a save into the record with that id, as a patch.
+    if (u.indexOf('tasks=1') !== -1 && body.id) {
+      const prior = storedTasks.filter(x => x.id === body.id)[0] || {};
+      storedTasks = storedTasks.filter(x => x.id !== body.id).concat([Object.assign({}, prior, body)]);
+    }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
   }
   if (u.indexOf('plx=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ sync: {} }) });
@@ -75,6 +81,7 @@ w.fetch = (url, opt) => {
       : { dates: (storedDay.checks || []).length ? ['2026-08-25'] : [] };
     return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
   }
+  if (u.indexOf('tasks=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ tasks: storedTasks }) });
   if (u.indexOf('shifts=1') !== -1) return Promise.resolve({ ok: true, json: () => Promise.resolve({ shifts: shiftTags }) });
   const k = u.match(/\?(\w+)=1/)[1];
   const map = { attendance: 'attendance', timeoff: 'timeOff', requisitions: 'requisitions', performance: 'performance', discrepancies: 'discrepancies' };
@@ -137,9 +144,9 @@ const settle = ms => new Promise(r => setTimeout(r, ms));
   click($('[data-review-exit]'));
   await settle(60);
   t('the live table still has rows', $$('.suite-table tbody tr').length > 0);
-  t('and the filter says what is actually in force', $('#cov-status').value === 'all');
-  $('#cov-status').value = 'exceptions';
-  $('#cov-status').dispatchEvent(new w.Event('change', { bubbles: true }));
+  t('and the filter says what is actually in force',
+    $('.filter-row [data-cov-preset="all"]').getAttribute('aria-pressed') === 'true');
+  click($('.filter-row [data-cov-preset="exceptions"]'));
   await settle(40);
 
   console.log('— documenting an absence —');
@@ -163,6 +170,13 @@ const settle = ms => new Promise(r => setTimeout(r, ms));
   t('nothing offers to log it here', !$('[data-log-badge]'));
   t('and nothing was written to attendance',
     !posts.some(p => p.url && p.url.indexOf('attendance=1') !== -1));
+  /* The next step is not left to memory: a task to put the points on the
+     workbook is raised on its own, and closes once the workbook shows them. */
+  const taskPost = posts.filter(p => p.url && p.url.indexOf('tasks=1') !== -1 && p.body && p.body.kind === 'attendance').pop();
+  t('a task is raised to log the points', !!taskPost);
+  t('saying whose points and how many', taskPost && /^Add .+’s 1 pt to the attendance workbook$/.test(taskPost.body.title));
+  t('due the day of the absence', taskPost && taskPost.body.due === taskPost.body.exceptionDate);
+  t('one task per person per day', taskPost && /attendance/.test(taskPost.body.id));
 
   console.log('— an excused disposition costs nothing —');
   const disp2 = $('.cov-disp');
@@ -171,6 +185,9 @@ const settle = ms => new Promise(r => setTimeout(r, ms));
   await settle(60);
   t('no occurrence at all for a reader fault', !$('.cov-occ'));
   t('shown as excused instead', d.body.textContent.indexOf('Excused') !== -1);
+  const cancelled = posts.filter(p => p.url && p.url.indexOf('tasks=1') !== -1 && p.body && p.body.id === taskPost.body.id).pop();
+  t('the points task is withdrawn once the day costs nothing',
+    cancelled && cancelled !== taskPost && /cancel/i.test(String(cancelled.body.status)));
 
   console.log('— building the spreadsheet paste —');
   click($('[data-export-toggle]'));
@@ -218,9 +235,7 @@ const settle = ms => new Promise(r => setTimeout(r, ms));
      mean, and the reason a present associate was reported missing. */
   console.log('— searching for somebody the filter is hiding —');
   click($('[data-nav="coverage"]'));
-  const status = $('#cov-status');
-  status.value = 'exceptions';
-  status.dispatchEvent(new w.Event('change', { bubbles: true }));
+  click($('.filter-row [data-cov-preset="exceptions"]'));
   await settle(40);
   const search = $('#suite-search');
   search.value = 'Grachen';
@@ -239,7 +254,8 @@ const settle = ms => new Promise(r => setTimeout(r, ms));
   click(widen);
   await settle(60);
   t('which shows her', $$('.suite-table:not(.export-preview) tbody tr').some(tr => tr.textContent.indexOf('Grachen, Luz') !== -1));
-  t('by putting the status filter on everyone', $('#cov-status').value === 'all');
+  t('by putting the status filter on everyone',
+    $('.filter-row [data-cov-preset="all"]').getAttribute('aria-pressed') === 'true');
 
   /* The same trap one step worse on a stored check: it shows its exceptions, so
      a search for somebody who was working answers "no exceptions in this check"

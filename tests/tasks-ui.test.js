@@ -14,6 +14,7 @@ const p2 = n => String(n).padStart(2, '0');
 const iso = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
 const TODAY = iso(new Date());
 const ago = h => new Date(Date.now() - h * 3600000).toISOString();
+const inDays = n => iso(new Date(Date.now() + n * 86400000));
 
 const records = [
   { badge: 'b1', person: 'Ann Reed', action: 'matched', actionLabel: 'Matched', reason: '', market: 'Chicago', crmStart: '1/2/2026' },
@@ -22,8 +23,16 @@ const records = [
 ];
 // One waiting, one already approved. Only the first is work.
 const timeOff = [
-  { id: 'TO1', badge: 'b1', name: 'Ann Reed', type: 'PTO', start: '2026-09-01', end: '2026-09-02',
+  { id: 'TO1', badge: 'b1', name: 'Ann Reed', type: 'PTO', start: inDays(20), end: inDays(21),
     status: 'Received', submittedAt: ago(60) },
+  /* Requests nobody answered before their dates went by. Not urgent any more --
+     they just need closing out -- and two of them are one line, not two alarms. */
+  { id: 'TO-PAST1', badge: 'b5', name: 'Gil Past', type: 'PTO', start: inDays(-70), end: inDays(-69),
+    status: 'Received', submittedAt: ago(800) },
+  { id: 'TO-PAST2', badge: 'b6', name: 'Hal Past', type: 'PTO', start: inDays(-60),
+    status: 'Received', submittedAt: ago(760) },
+  // A request the form could not tie to anybody: no name, no badge.
+  { id: 'TO-ANON', badge: '', name: '', type: 'PTO', start: inDays(30), status: 'Received', submittedAt: ago(2) },
   { id: 'TO2', badge: 'b2', name: 'Ben Ortiz', type: 'PTO', start: '2026-09-05', status: 'Approved', submittedAt: ago(60) },
   { id: 'TO3', badge: 'b3', name: 'Olmes Molina', type: 'PTO', start: '2026-09-10',
     status: 'Completed', source: 'IL Shared PTO Tracker', submittedAt: ago(60) },
@@ -170,14 +179,35 @@ const upload = (kind, aoa, name) => {
   completedToggle.checked = true;
   completedToggle.dispatchEvent(new w.Event('change', { bubbles: true }));
   const olmesRow = $$('tbody tr').find(r => r.textContent.indexOf('Olmes Molina') !== -1);
+  /* Both come from the IL tracker, which the next import overwrites -- so their
+     status is shown, not offered for change, with the way to the tracker. */
+  const statusText = r => (r.querySelector('.cov-status') || {}).textContent || '';
   t('and the completed PTO record remains authoritative in Time Off', !!olmesRow &&
     olmesRow.textContent.indexOf('Legacy PTO task') === -1 &&
-    olmesRow.querySelector('[data-status]').value === 'Completed');
+    !olmesRow.querySelector('[data-status]') && statusText(olmesRow) === 'Completed');
   const piaRow = $$('tbody tr').find(r => r.textContent.indexOf('Pia Nunez') !== -1);
   t('but it is still on Time Off, still saying it is with payroll', !!piaRow &&
-    piaRow.querySelector('[data-status]').value === 'Submitted to Payroll');
+    /^Submitted to payroll$/i.test(statusText(piaRow)) && /Change it in the IL tracker/.test(piaRow.textContent));
   t('and only the one record survives, not the stale duplicate',
     $$('tbody tr').filter(r => r.textContent.indexOf('Pia Nunez') !== -1).length === 1);
+  click($('[data-nav="tasks"]'));
+
+  console.log('— requests whose dates have passed —');
+  const rowsWith = s => $$('tbody tr').filter(r => r.textContent.indexOf(s) !== -1);
+  const pastRow = rowsWith('Close out 2 time-off requests')[0];
+  t('they are one line, not one each', rowsWith('Close out 2 time-off requests').length === 1 &&
+    rowsWith('Gil Past').every(r => r === pastRow) && rowsWith('Hal Past').every(r => r === pastRow));
+  t('read as past, not hundreds of hours overdue', /Past — close it out/.test(pastRow.textContent) &&
+    !/overdue/i.test(pastRow.textContent) && !/Urgent/.test(pastRow.textContent));
+  t('and sorted below the live work', $$('tbody tr').indexOf(pastRow) > $$('tbody tr').indexOf(rowsWith('Ann Reed')[0]));
+  t('the unmatched request has a title a person can read',
+    rowsWith('Unmatched request').length === 1 && !/unknown/i.test(rowsWith('Unmatched request')[0].textContent));
+  click(pastRow.querySelector('[data-open-past-timeoff]'));
+  t('opening them lands on Time Off, showing them', d.body.textContent.indexOf('Gil Past') !== -1 &&
+    d.body.textContent.indexOf('Hal Past') !== -1);
+  t('with the way back to the queue', !!$('[data-return-task]') || /Back to task queue/i.test(d.body.textContent));
+  click($('[data-nav="associates"]'));
+  t('the way back goes once you go somewhere else', !/Back to task queue/i.test(d.body.textContent));
   click($('[data-nav="tasks"]'));
 
   console.log('— escalation —');
@@ -202,7 +232,10 @@ const upload = (kind, aoa, name) => {
      their task under the wrong kind. */
   t('the default is the kind the form says it is', kindSel.value === 'note');
   t('every kind is offered by key', Array.from(kindSel.options).map(o => o.value).join(',') ===
-    'pto,payroll,terminate,system,attendance,status,note,other');
+    'payroll,terminate,system,attendance,status,note,other');
+  /* Time off is not raised as a task: it lives on the IL PTO tracker and shows
+     on the Time Off page. Offering it here filed a second copy nobody could close. */
+  t('time off is not one of them', !Array.from(kindSel.options).some(o => o.value === 'pto'));
   t('and labelled in words', Array.from(kindSel.options).some(o => o.textContent === 'Payroll issue'));
 
   /* The kind comes first and the rest of the form follows from it. One flat form
@@ -223,9 +256,6 @@ const upload = (kind, aoa, name) => {
   t('a payroll issue asks for the week ending', has('weekEnding'));
   t('and what went wrong', has('issueType'));
   t('the escalation window is stated', /4 hours/.test(d.body.textContent));
-  await pickKind('pto');
-  t('a PTO request asks for the days off, not a due date', has('start') && has('end') && !has('due'));
-  t('and says it becomes a time-off request', /Time Off page/.test(d.body.textContent));
   await pickKind('status');
   t('a status update reads the current status rather than asking for it',
     $('[data-form="task"] [name="currentStatus"]').readOnly);

@@ -31,6 +31,19 @@ let stores = {
   ]
 };
 const periods = {
+  /* A week nobody recorded a close for. It closes on its own: the Wednesday
+     after the week ending (Sun 23 Aug), at midnight. */
+  '2026-08-23': {
+    weekEnding: '2026-08-23',
+    snapshots: [
+      { takenAt: '2026-08-25T09:00:00Z', summary: { totalHours: 40, people: 1, net: 0 } },
+      { takenAt: '2026-08-26T15:00:00Z', summary: { totalHours: 36, people: 1, net: -4 } }
+    ],
+    changes: [
+      { kind: 'changed', badge: '215001', name: 'Luz Grachen', from: 40, to: 36, delta: -4, at: '2026-08-26T15:00:00Z', afterClose: false },
+      { kind: 'added', badge: '3', name: 'Early Bird', from: 0, to: 8, delta: 8, at: '2026-08-25T09:00:00Z', afterClose: false }
+    ]
+  },
   '2026-08-30': {
     weekEnding: '2026-08-30', closesAt: '2026-09-01T17:00:00Z',
     snapshots: [
@@ -149,12 +162,16 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
     el.dispatchEvent(new w.Event('change', { bubbles: true }));
     return settle(60);
   };
-  t('the status filter offers both vocabularies',
-    $('#payroll-status').querySelectorAll('optgroup').length === 2);
-  t('with the task statuses namespaced apart',
-    Array.from($('#payroll-status').options).some(o => o.value === 'task:Open') &&
-    Array.from($('#payroll-status').options).some(o => o.value === 'Received'));
-  await setStatus('task:Open');
+  /* One list: the statuses the rows actually carry, each once. It used to be
+     both pipelines in full -- fourteen options with "Cancelled" twice. */
+  const statusOpts = () => Array.from($('#payroll-status').options).map(o => o.value);
+  t('the status filter is one list, not two groups', $('#payroll-status').querySelectorAll('optgroup').length === 0);
+  const named = statusOpts().filter(v => v !== 'all' && v !== 'open');
+  t('each status once', new Set(named.map(v => v.toLowerCase())).size === named.length);
+  t('only the statuses that occur', named.length <= 3 && named.indexOf('Open') !== -1 && named.indexOf('Received') !== -1 &&
+    named.indexOf('Cancelled') === -1);
+  t('each with how many rows carry it', /Received \(2\)/.test($('#payroll-status').textContent));
+  await setStatus('Open');
   t('choosing a task status shows only the hand-raised row',
     dscTable().querySelectorAll('tbody tr').length === 1 &&
     /Chase the missing OT run/.test(dscTable().textContent));
@@ -206,7 +223,12 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   await settle(80);
   t('a period picker appears', !!$('#payroll-week'));
   t('the stored week is listed', $('#payroll-week').value === '2026-08-30');
-  t('a close-date control is offered', !!$('#payroll-close'));
+  /* Nobody is asked for the close time; it is shown. One recorded on the period
+     before this was automatic still wins. */
+  t('no close-date control is offered', !$('#payroll-close'));
+  t('the close is shown instead', /Closes /.test($('.cov-asof-note').textContent) &&
+    !/automatic/.test($('.cov-asof-note').textContent));
+  t('the page never says "baseline"', !/baseline/i.test(d.body.textContent));
   t('changes after close are counted', $$('.metric-value')[0].textContent.trim() === '2');
   t('and bannered', d.body.textContent.indexOf('landed after this period closed') !== -1);
   t('hours on file shown', d.body.textContent.indexOf('52') !== -1);
@@ -219,14 +241,18 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('a removal reads negative', rowFor('Abel Munoz').textContent.indexOf('-38') !== -1);
   t('the pre-close change is not flagged', !rowFor('New Person').querySelector('.cov-flag.bad'));
 
-  console.log('— setting the close date —');
-  const closeBox = $('#payroll-close');
-  closeBox.value = '2026-09-03T09:00';
-  closeBox.dispatchEvent(new w.Event('change', { bubbles: true }));
-  await settle(60);
-  post = posts.filter(p => p.url && p.url.indexOf('payroll=1') !== -1).pop();
-  t('saved against that week', post.url.indexOf('week=2026-08-30') !== -1);
-  t('as an ISO instant', !!Date.parse(post.body.closesAt));
+  console.log('— a week with no close recorded closes on its own —');
+  const weekSel = $('#payroll-week');
+  weekSel.value = '2026-08-23';
+  weekSel.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle(80);
+  const note = $('.cov-asof-note').textContent;
+  t('it closes the Wednesday after, at midnight', /Closes Wed, Aug 26, 12:00\s?AM/.test(note));
+  t('and says that is automatic', /automatic/.test(note));
+  t('nothing was asked or written', !posts.some(p => p.url && p.url.indexOf('payroll=1') !== -1 && p.body && 'closesAt' in p.body));
+  t('a change after it is flagged', !!rowFor('Luz Grachen').querySelector('.cov-flag.bad'));
+  t('one before it is not', !rowFor('Early Bird').querySelector('.cov-flag.bad'));
+  t('and the count follows', $$('.metric-value')[0].textContent.trim() === '1');
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

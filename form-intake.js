@@ -29,6 +29,8 @@
   var PARTIAL_DAY_HOURS = 4;      // only when the form did not say
   var MAX_RANGE_DAYS = 60;        // a typo must not create a thousand records
   var STALE_DAYS = 180;           // how far back a bare "8/25" may mean this year
+  var MAX_AHEAD_DAYS = 366;       // nobody books time off more than a year out
+  var EARLIEST_DATE = '2020-01-01';
 
   /* ---------- duration ----------
      English: "A full day" / "A partial day".
@@ -131,7 +133,41 @@
       warnings.push('Could not read ' + unparsed.map(function (x) { return '"' + x + '"'; }).join(', ') +
         ' as a date. The request was still created -- check the dates by hand.');
     }
-    return { dates: Object.keys(out).sort(), unparsed: unparsed, warnings: warnings };
+    /* A date that reads fine but cannot be meant: "12/23/36" is a slip of the
+       keyboard, not a request ten years out. Kept off the record and named. */
+    var latest = addDays(isoOf(ref.getFullYear(), ref.getMonth() + 1, ref.getDate()), MAX_AHEAD_DAYS);
+    var wild = Object.keys(out).filter(function (d) { return d < EARLIEST_DATE || d > latest; }).sort();
+    wild.forEach(function (d) { delete out[d]; });
+    if (wild.length) {
+      warnings.push(wild.join(', ') + (wild.length === 1 ? ' is' : ' are') + ' more than a year away (or before ' +
+        EARLIEST_DATE.slice(0, 4) + '), so ' + (wild.length === 1 ? 'it was' : 'they were') +
+        ' not used -- check the date with the associate.');
+    }
+    return { dates: Object.keys(out).sort(), unparsed: unparsed, warnings: warnings, implausible: wild };
+  }
+
+  /* ---------- what the submission is ----------
+     The time-off form is also where people report leaving early or calling in
+     sick, because it is the form they have. Those are attendance -- they cost
+     points and are logged on the workbook -- so they must not be filed as PTO,
+     where they would be approved and quietly excuse the absence.
+
+     Leaving early is attendance whatever the dates. Sickness is attendance when
+     it is about today or a day already gone; sick time asked for in advance (a
+     surgery next month) stays a request. */
+  var ATTENDANCE_TYPES = ['Left early', 'Called in sick'];
+  var LEFT_EARLY = /\b(left|leave|leaving|went home|sent home)\b[^.]{0,20}\bearly\b|\bwent home\b|\bsent home\b|me fui temprano|sal[ií] temprano/i;
+  var SICK = /\bsick\b|\bill\b|not feeling well|felt (?:sick|ill|unwell)|\bunwell\b|enferm[oa]|me sent[ií] mal/i;
+  function classify(sub, dates, now) {
+    var text = [sub && sub.reason, sub && sub.dates].map(function (v) { return String(v == null ? '' : v); }).join(' ');
+    if (LEFT_EARLY.test(text)) return 'Left early';
+    if (SICK.test(text)) {
+      var ref = (now && typeof now.getTime === 'function') ? now : new Date();
+      var todayIso = isoOf(ref.getFullYear(), ref.getMonth() + 1, ref.getDate());
+      var ahead = (dates || []).some(function (d) { return d > todayIso; });
+      if (!ahead) return 'Called in sick';
+    }
+    return 'PTO';
   }
 
   // Consecutive days become one request, so "8/25, 8/26, 8/27" is one row rather
@@ -254,13 +290,19 @@
         ' hours were recorded for each day.');
     }
 
+    var kind = classify(sub, parsed.dates, now);
+    if (kind !== 'PTO') {
+      warnings.push('This reads as "' + kind + '", not a time-off request, so it was filed as attendance: ' +
+        'log it on the workbook. It does not excuse the points.');
+    }
+
     var base = requestId(sub, now);
     var records = ranges.map(function (r, i) {
       return {
         id: base + '-' + i,
         badge: hit.badge,
         name: sub.name || '',
-        type: 'PTO',
+        type: kind,
         start: r.start,
         end: r.end,
         hours: perDay * r.days,
@@ -275,6 +317,7 @@
 
     return {
       records: records,
+      kind: kind,
       warnings: warnings,
       matched: !!hit.badge,
       ambiguous: hit.ambiguous,
@@ -316,7 +359,11 @@
     FULL_DAY_HOURS: FULL_DAY_HOURS,
     PARTIAL_DAY_HOURS: PARTIAL_DAY_HOURS,
     MAX_RANGE_DAYS: MAX_RANGE_DAYS,
+    MAX_AHEAD_DAYS: MAX_AHEAD_DAYS,
+    EARLIEST_DATE: EARLIEST_DATE,
+    ATTENDANCE_TYPES: ATTENDANCE_TYPES,
     CANONICAL: CANONICAL,
+    classify: classify,
     normalizeSubmission: normalizeSubmission,
     durationOf: durationOf,
     parseOne: parseOne,

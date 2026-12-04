@@ -338,6 +338,9 @@
       var presentKeys = (Array.isArray(check.presentKeys) ? check.presentKeys : []).filter(function (key) {
         return recordDecision(user, 'coverage', { key: key }, compiled).allowed;
       });
+      var prevShiftKeys = (Array.isArray(check.prevShiftKeys) ? check.prevShiftKeys : []).filter(function (key) {
+        return recordDecision(user, 'coverage', { key: key }, compiled).allowed;
+      });
       if (!exceptions.length && !presentKeys.length) return;
       /* The full report gets the SAME scoping as the exceptions. It arrives on
          the check only for days still inside the retention window, and it names
@@ -347,6 +350,7 @@
       var scoped = Object.assign({}, check, {
         exceptions: exceptions,
         presentKeys: presentKeys,
+        prevShiftKeys: prevShiftKeys,
         summary: scopedCoverageSummary(exceptions, presentKeys)
       });
       if (Array.isArray(check.rows)) {
@@ -376,7 +380,8 @@
     (Array.isArray(check.rows) ? check.rows : []).forEach(function (row) {
       decisions.push(recordDecision(user, 'coverage', row, compiled));
     });
-    (Array.isArray(check.presentKeys) ? check.presentKeys : []).forEach(function (key) {
+    (Array.isArray(check.presentKeys) ? check.presentKeys : []).concat(
+      Array.isArray(check.prevShiftKeys) ? check.prevShiftKeys : []).forEach(function (key) {
       decisions.push(recordDecision(user, 'coverage', { key: key }, compiled));
     });
     if (!decisions.length) return { allowed: false, reason: 'unassigned' };

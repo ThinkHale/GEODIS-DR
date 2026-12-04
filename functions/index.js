@@ -862,7 +862,10 @@ function coverageRow(r) {
   return {
     key: str(r.key, 140), name: str(r.name, 120), badge: str(r.badge, 64), wfmId: str(r.wfmId, 64),
     status: str(r.status, 24), present: !!r.present, shift: str(r.shift, 60),
-    location: str(r.location, 200), job: str(r.job, 120), manager: str(r.manager, 120)
+    location: str(r.location, 200), job: str(r.job, 120), manager: str(r.manager, 120),
+    // The day the row's shift started: an overnight punch after midnight
+    // belongs to the shift that began the evening before.
+    shiftDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.shiftDate || '')) ? String(r.shiftDate) : ''
   };
 }
 function auditActor(actor) {
@@ -1168,6 +1171,7 @@ async function handleCoverage(req, res) {
     const c = body.check;
     const exceptions = Array.isArray(c.exceptions) ? c.exceptions.slice(0, MAX_EXCEPTION_ROWS) : [];
     const present = Array.isArray(c.presentKeys) ? c.presentKeys.slice(0, MAX_PRESENT_KEYS) : [];
+    const prevShift = Array.isArray(c.prevShiftKeys) ? c.prevShiftKeys.slice(0, MAX_PRESENT_KEYS) : [];
     // Held aside: these go to their own object below, never into the day
     // document, which is rewritten on every note somebody types.
     const fullRows = (Array.isArray(c.rows) ? c.rows.slice(0, MAX_CHECK_ROWS) : []).map(coverageRow);
@@ -1182,6 +1186,9 @@ async function handleCoverage(req, res) {
       // ...and a bare key list for everyone who WAS on premise, so presence can
       // still be proven later without storing a row per person per pull.
       presentKeys: present.map(k => str(k, 140)),
+      // Present keys that belong to the shift that started the day before, so
+      // last night's punch never proves tonight's attendance.
+      prevShiftKeys: prevShift.map(k => str(k, 140)),
       savedAt: new Date().toISOString()
     };
     // Re-running the same pull replaces it rather than double-counting the day.
@@ -1369,9 +1376,11 @@ async function handleAttendanceImport(req, res) {
   const body = req.body || {}; if (!body.plxBase64 || !body.redbullBase64) { res.status(400).json({ ok: false, error: 'Both workbook files are required' }); return; }
   const profiles = await rosterProfiles(); if (!profiles.length) { res.status(503).json({ ok: false, error: 'No roster snapshot is available' }); return; }
   const byName = Intake.buildNameIndex(profiles, Sched.rosterKey), now = new Date().toISOString(); let built;
+  // Connections and profile timeclock ids join a row before its name does.
+  const timeclock = Sched.timeclockIndex(profiles, await readJsonArray(COLLECTIONS.timeclockLinks.path));
   try {
     built = AttendanceImport.build(Buffer.from(body.plxBase64, 'base64'), Buffer.from(body.redbullBase64, 'base64'), {
-      byName, rosterKey: Sched.rosterKey, asOf: now.slice(0, 10), plxSource: String(body.plxName || 'PLX - Geodis Spreadsheet.xlsx').slice(0, 200),
+      byName, timeclock, rosterKey: Sched.rosterKey, asOf: now.slice(0, 10), plxSource: String(body.plxName || 'PLX - Geodis Spreadsheet.xlsx').slice(0, 200),
       redbullSource: String(body.redbullName || 'Redbull Attendance Tracker_2026.xlsx').slice(0, 200)
     });
   } catch (err) { res.status(400).json({ ok: false, error: 'The workbooks could not be read: ' + err.message }); return; }
@@ -2081,7 +2090,7 @@ async function applyPlxWorkbook(buffer, opts) {
 
   const sheets = wb.SheetNames.map(n => ({
     name: n,
-    aoa: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' })
+    aoa: XLSX.utils.sheet_to_json(ShiftKey.fullRange(wb.Sheets[n]), { header: 1, raw: false, defval: '' })
   }));
   /* XLSX does not throw on a file that is not a workbook -- it happily reads
      rubbish as a single CSV-ish sheet. Without this, the wrong file would record
@@ -2333,9 +2342,10 @@ async function applyPlxAttendance(buffer, opts) {
   if (!profiles.length) return { skipped: 'no roster snapshot yet' };
   try {
     const byName = Intake.buildNameIndex(profiles, Sched.rosterKey);
+    const timeclock = Sched.timeclockIndex(profiles, await readJsonArray(COLLECTIONS.timeclockLinks.path));
     const now = new Date().toISOString();
     const built = AttendanceImport.build(buffer, opts.redbullBuffer || null, {
-      byName, rosterKey: Sched.rosterKey, asOf: now.slice(0, 10),
+      byName, timeclock, rosterKey: Sched.rosterKey, asOf: now.slice(0, 10),
       plxSource: String(opts.fileName || 'PLX - Geodis Spreadsheet.xlsx').slice(0, 200),
       redbullSource: String(opts.redbullName || 'Redbull Attendance Tracker').slice(0, 200)
     });
@@ -2739,7 +2749,7 @@ async function applyIlPtoWorkbook(buffer, opts) {
   }
   const sheets = wb.SheetNames.map(n => ({
     name: n,
-    aoa: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' })
+    aoa: XLSX.utils.sheet_to_json(ShiftKey.fullRange(wb.Sheets[n]), { header: 1, raw: false, defval: '' })
   }));
 
   /* A OneDrive shortcut to a file is a .url -- a hundred-odd bytes of Internet

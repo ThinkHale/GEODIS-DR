@@ -814,7 +814,7 @@ itself; until then the tab names the missing column and offers to save anyway.
 
 ## The BranchSuite Pipeline
 
-Staffing › **Pipeline** lists the candidates the branches are working for each
+The **Pipeline** page (sidebar, under People) lists the candidates the branches are working for each
 GEODIS site. They live in BranchSuite, in each branch's Pipeline, and **the
 suite keeps no copy**: every load asks BranchSuite, and **Add candidate** writes
 a new candidate straight into a branch's Pipeline. With one record there is

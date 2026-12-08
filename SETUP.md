@@ -684,7 +684,7 @@ not the accounts.
 
 ## The BranchSuite Pipeline
 
-Staffing › Pipeline reads and adds to the branches' BranchSuite Pipelines (see
+the Pipeline page reads and adds to the branches' BranchSuite Pipelines (see
 DATA_MODEL.md, "The BranchSuite Pipeline"). The two Firebase projects share one
 secret, `GEODIS_BRIDGE_KEY`: this function sends it, BranchSuite's
 `geodisBridge` function checks it. It never reaches a browser.
@@ -704,7 +704,7 @@ fails until the secret exists here. Set it on both projects first.
 4. In BranchSuite, a manager of each branch that staffs GEODIS opens **Setup ›
    GEODIS suite**, picks the GEODIS account, the market and each location's
    site, and saves.
-5. Check: Staffing › Pipeline lists that branch under *Connected branches*.
+5. Check: the Pipeline page lists that branch under *Connected branches*.
 
 `BRANCHSUITE_BRIDGE_URL` (an environment variable) overrides the default
 `https://us-central1-branchsuite.cloudfunctions.net/geodisBridge`.

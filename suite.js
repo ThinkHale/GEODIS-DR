@@ -89,14 +89,15 @@
     { key: 'coverage', label: 'On-Premise', group: 'Every day' },
     { key: 'timeoff', label: 'Time Off', group: 'Every day' },
     { key: 'associates', label: 'Associates', group: 'People' },
+    { key: 'pipeline', label: 'Pipeline', group: 'People' },
     { key: 'reconciliation', label: 'Beeline vs CRM', group: 'People' },
     { key: 'requisitions', label: 'Staffing', group: 'Hiring and pay' },
     { key: 'payroll', label: 'Payroll', group: 'Hiring and pay' }
   ];
   var NAV_GROUPS = ['', 'Every day', 'People', 'Hiring and pay'];
   // Which sidebar entry is lit for a view that has none of its own.
-  var NAV_PARENT = { profile: 'associates', attendance: 'coverage', meeting: 'requisitions', pipeline: 'requisitions' };
-  var VALID_VIEWS = NAV.map(function (n) { return n.key; }).concat(['profile', 'attendance', 'meeting', 'pipeline', 'settings']);
+  var NAV_PARENT = { profile: 'associates', attendance: 'coverage', meeting: 'requisitions' };
+  var VALID_VIEWS = NAV.map(function (n) { return n.key; }).concat(['profile', 'attendance', 'meeting', 'settings']);
   /* Old links and bookmarks keep working. The Data page's one export now sits
      on Associates, and Settings › Connections is a tab there too. */
   function redirectRoute(view, tab) {
@@ -713,6 +714,7 @@
       tasks: '<path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2"/>' +
         '<rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12l2 2 4-4"/>',
       associates: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>',
+      pipeline: '<path d="M3 4h18l-7 8v6l-4 2v-8z"/>',
       coverage: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
       attendance: '<rect x="3" y="5" width="18" height="16" rx="1"/><path d="M8 3v4m8-4v4M3 10h18m-13 5l2 2 5-5"/>',
       timeoff: '<path d="M3 12a9 9 0 0118 0H3zm9 0v9m-4 0h8"/>',
@@ -836,7 +838,7 @@
       overview: ['Overview', 'What needs doing today'],
       tasks: ['Tasks', 'Work that is outstanding, wherever it was raised'],
       meeting: ['Staffing', 'Open positions and what changed in the PLX workbook'],
-      pipeline: ['Staffing', 'Who the branches are working for each site, from BranchSuite'],
+      pipeline: ['Pipeline', 'Who the branches are working for each site, from BranchSuite'],
       associates: ['Associates', 'Everyone on the roster'],
       profile: ['Associate Profile', 'Assignment, attendance and time off'],
       coverage: ['On-Premise', 'Who is scheduled, and who is actually here'],
@@ -6751,7 +6753,7 @@
     return pageTabs('On-Premise sections', [['coverage', 'Who is here'], ['attendance', 'Attendance']],
       state.view, 'data-nav');
   }
-  /* ---------- Staffing › Pipeline: the BranchSuite Pipeline ----------
+  /* ---------- Pipeline: the BranchSuite Pipeline ----------
      Who the branches are working for each GEODIS site, read live from
      BranchSuite (branchsuite-core.js, DATA_MODEL.md "The BranchSuite
      Pipeline"). Nothing here is stored by the suite: every load asks
@@ -6967,7 +6969,7 @@
     });
   }
   function staffingTabs() {
-    return pageTabs('Staffing sections', [['requisitions', 'Beeline requests'], ['pipeline', 'Pipeline'], ['meeting', 'Meeting prep']],
+    return pageTabs('Staffing sections', [['requisitions', 'Beeline requests'], ['meeting', 'Meeting prep']],
       state.view, 'data-nav');
   }
   var VIEWS = {
@@ -6977,7 +6979,7 @@
     timeoff: timeoff, payroll: payrollView,
     requisitions: function () { return staffingTabs() + requisitions(); },
     meeting: function () { return staffingTabs() + meetingView(); },
-    pipeline: function () { return staffingTabs() + pipelineView(); },
+    pipeline: pipelineView,
     reconciliation: reconciliation, settings: settingsView, tasks: tasksView
   };
   function enhanceRenderedUi() {

@@ -42,11 +42,12 @@ const click=el=>el.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
 setTimeout(async ()=>{
 console.log('— boot before the roster arrives —');
 t('shell renders', !!$('.suite-nav'));
-// Eight entries, grouped by job, down from twelve.
-t('eight nav items, not twelve', $$('.suite-nav-btn').length===8);
+// Nine entries, grouped by job, down from twelve. Pipeline (the branches'
+// BranchSuite candidates) sits under People, right after Associates.
+t('nine nav items, not twelve', $$('.suite-nav-btn').length===9);
 t('in the order people work',
   $$('.suite-nav-btn').map(b=>b.dataset.nav).join()===
-    'overview,tasks,coverage,timeoff,associates,reconciliation,requisitions,payroll');
+    'overview,tasks,coverage,timeoff,associates,pipeline,reconciliation,requisitions,payroll');
 t('grouped by job', $$('.suite-nav-group-label').map(x=>x.textContent).join()==='Every day,People,Hiring and pay');
 t('Tasks sits right after Overview',
   $$('.suite-nav-btn').map(b=>b.dataset.nav)[1]==='tasks');

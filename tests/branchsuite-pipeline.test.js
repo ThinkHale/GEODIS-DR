@@ -1,4 +1,4 @@
-/* Staffing › Pipeline: the BranchSuite Pipeline, by market and site.
+/* Pipeline: the BranchSuite Pipeline, by market and site.
 
    Three layers, each against the shipped code:
      branchsuite-core.js   what the function keeps of BranchSuite's answer, and
@@ -219,7 +219,10 @@ async function pageTests() {
   await tick(); await tick();
   const $ = s => d.querySelector(s), $$ = s => Array.from(d.querySelectorAll(s));
   const text = () => d.getElementById('suite-root').textContent;
-  t('Pipeline is a Staffing tab', $$('[data-nav="pipeline"]').some(b => b.getAttribute('aria-selected') === 'true'));
+  t('Pipeline is its own sidebar entry, under People, after Associates',
+    $$('.suite-nav-btn').map(b => b.dataset.nav).join().indexOf('associates,pipeline') !== -1);
+  t('and it is the lit one', $('.suite-nav-btn[data-nav="pipeline"]').getAttribute('aria-current') === 'page');
+  t('Staffing no longer carries it as a tab', !$$('.page-tabs [data-nav="pipeline"]').length);
   t('Chicago\'s sites are listed', /Site 1502/.test(text()) && /Site 1536/.test(text()));
   t('St. Louis\'s are not', !/Riley/.test(text()));
   t('a candidate links to BranchSuite', $$('a[href="https://suite.ebtools.pro/pipeline?candidate=c1"]').length === 1);

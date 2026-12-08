@@ -63,7 +63,11 @@ const bucket = admin.storage().bucket();
 const RAW_PATH = {
   beeline: 'raw/beeline-latest.xlsx',
   crm: 'raw/crm-latest.xlsx',
-  rcended: 'raw/rcended-latest.xlsx'   // the retired RC "Ended Assignments" report (ends now come from the CRM ledger)
+  /* The CRM "All GEODIS Ends (30 Days)" view: assignments ended in the last 30
+     days, with "Actual End Date" and "Reason Left". Recorded ends, so where it
+     and the ledger name the same person this one is believed. */
+  ends: 'raw/crm-ends-latest.xlsx',
+  rcended: 'raw/rcended-latest.xlsx'   // the retired RC "Ended Assignments" report, still read if one is left in storage
 };
 /* Who has dropped off the CRM actives file, and the day each was first missing.
    The CRM view has no "ended" counterpart, so this is built by comparing each
@@ -3317,8 +3321,8 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY, GEOD
     if (!hasSyncKey(req, 'Beeline/CRM report upload')) { res.status(401).send('Unauthorized'); return; }
 
     const type = String(req.query.type || '').toLowerCase();
-    if (type !== 'beeline' && type !== 'crm' && type !== 'rcended') {
-      res.status(400).send('Missing or invalid ?type= (expected "beeline", "crm", or "rcended")');
+    if (!Object.prototype.hasOwnProperty.call(RAW_PATH, type)) {
+      res.status(400).send('Missing or invalid ?type= (expected "beeline", "crm", "ends", or "rcended")');
       return;
     }
     const b64 = req.body && req.body.fileBase64;
@@ -3341,6 +3345,19 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY, GEOD
        somebody will see it. `&force=1` is for the day the drop is real.
 
        A previous file that cannot be read is no reason to turn a good one away. */
+    /* The ends report must BE one. The actives file posted here by a flow pointed
+       at the wrong file would otherwise sit in this slot, end nobody, and look
+       like a quiet month. It is the end-date column that makes it an ends report. */
+    if (type === 'ends') {
+      let st = null;
+      try { st = parseToState(buffer, 'crm'); } catch (err) { st = null; }
+      if (!st || st.badgeCol === -1 || st.endCol === -1) {
+        res.status(400).json({ ok: false, error: 'This is not the CRM ends report: it needs a Badge Number and an ' +
+          'Actual End Date column. It was not saved; the previous ends file is kept.' });
+        return;
+      }
+    }
+
     let prevCrmSt = null, newCrmSt = null;
     if (type === 'crm') {
       try {
@@ -3389,11 +3406,12 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY, GEOD
     // Save the raw file that just arrived (always overwrite "latest" for that type)
     await bucket.file(RAW_PATH[type]).save(buffer, { contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 
-    // Gather all inputs: beeline + crm are REQUIRED to compute; the RC "ended"
-    // report is OPTIONAL enrichment. Use the file we just saved for its own type,
-    // and read the others from storage.
+    // Gather all inputs: beeline + crm are REQUIRED to compute; the ends report
+    // (and any RC "ended" file left in storage) is OPTIONAL enrichment. Use the
+    // file we just saved for its own type, and read the others from storage.
     const beeBuf = type === 'beeline' ? buffer : await readRawFile('beeline');
     const crmBuf = type === 'crm' ? buffer : await readRawFile('crm');
+    const endsBuf = type === 'ends' ? buffer : await readRawFile('ends');
     const endedBuf = type === 'rcended' ? buffer : await readRawFile('rcended');
 
     if (!beeBuf || !crmBuf) {
@@ -3404,19 +3422,21 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY, GEOD
 
     const beeSt = parseToState(beeBuf, 'beeline');
     const crmSt = parseToState(crmBuf, 'crm');
+    const endsSt = endsBuf ? parseToState(endsBuf, 'crm') : null;
     const endedSt = endedBuf ? parseToState(endedBuf, 'crm') : null;
     // Include every market in the snapshot so one file serves all branches; each
     // branch filters to its own market client-side (null = no region pre-filter).
     beeSt.selectedRegions = null;
 
-    // Ends come from the ledger of people who have dropped off the CRM file. An
-    // RC "Ended" report still in storage is read beside it until it is removed.
+    // Ends come from the CRM ends report and from the ledger of people who have
+    // dropped off the actives file; where both name somebody, the report wins.
+    // An RC "Ended" report still in storage is read beside them until removed.
     if (!endedLedger) {
       try { endedLedger = await readEndedLedger(); }
       catch (err) { console.warn('Could not read the ended ledger: ' + (err && err.message || err)); }
     }
     const { records, counts } = Core.reconcile(beeSt, crmSt,
-      [endedSt, Core.endedIndexFromLedger(endedLedger, crmSt)]);
+      [endsSt, endedSt, Core.endedIndexFromLedger(endedLedger, crmSt)]);
 
     // Flatten to plain, render-ready values (dates as formatted strings) so the
     // browser can display the snapshot without re-running any date parsing.
@@ -3454,7 +3474,14 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY, GEOD
       metadata: { cacheControl: 'no-cache, max-age=0' }
     });
 
-    res.status(200).json(Object.assign({ ok: true, computed: true, counts: counts }, endedChange ? { ended: endedChange } : {}));
+    /* An ends post says how many ended assignments it read and how many people
+       it turned into "End in Beeline", so a run can be checked from the flow. */
+    const endsRead = type === 'ends' && endsSt
+      ? { rows: endsSt.aoa.length - endsSt.headerRow - 1,
+          endInBeeline: records.filter(r => r.action === 'endBeeline' && !/no longer on the CRM actives list/.test(r.reason)).length }
+      : null;
+    res.status(200).json(Object.assign({ ok: true, computed: true, counts: counts },
+      endedChange ? { ended: endedChange } : {}, endsRead ? { ends: endsRead } : {}));
   } catch (err) {
     console.error(err);
     res.status(500).json({ ok: false, error: String(err && err.message || err) });

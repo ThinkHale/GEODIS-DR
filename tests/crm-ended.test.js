@@ -178,6 +178,46 @@ console.log('— what the reconciliation makes of it —');
     .records.find(r => r.badge === '217261').action === 'addCrm');
 }
 
+console.log('— the CRM ends report —');
+// "All GEODIS Ends (30 Days)": the actives view's columns, then these two.
+const ENDS_HEAD = DYNAMICS.concat(['Mobile Phone', 'Actual End Date', 'Reason Left']);
+const ended = (r, on, why) => r.concat(['', on + ' 12:00 AM', why]);
+const endsBook = rows => [ENDS_HEAD].concat(rows);
+{
+  const st = Core.buildState(endsBook([ended(BEN, '11/20/2026', 'Completed - Temp Job Satisfactory')]), 'crm');
+  t('its end date is found', st.headers[st.endCol] === 'Actual End Date');
+  t('and its reason', st.headers[st.endReasonCol] === 'Reason Left');
+  t('the badge is still the badge', st.headers[st.badgeCol] === 'Badge Number');
+
+  const today = crm([AVA]);
+  const beeSt = bee([beeRow('215005', 'Reed, Ava'), beeRow('217261', 'Ortiz, Ben'), beeRow('250001', 'Nobody, Known')]);
+  const out = Core.reconcile(beeSt, today, [st]);
+  const ben = out.records.find(r => r.badge === '217261');
+  t('ended in CRM and active in Beeline: end it in Beeline', ben.action === 'endBeeline');
+  t('with the date and reason CRM recorded',
+    /ended in CRM on 11\/20\/2026 \(reason: Completed - Temp Job Satisfactory\)/.test(ben.reason) &&
+    Core.fmtDate(ben.endDate) === '11/20/2026' && ben.endReason === 'Completed - Temp Job Satisfactory');
+  t('and the EID from the ends row', ben.empNumber === '21100616');
+
+  // The ledger noticed him go on 12/8; the report says he ended 11/20. The report is believed.
+  const ledger = Core.updateEndedLedger(null, crm([AVA, BEN]), today, { today: '2026-12-08', lastSeen: '2026-12-05' }).ledger;
+  const both = Core.reconcile(beeSt, today, [st, Core.endedIndexFromLedger(ledger, today)]);
+  const b = both.records.find(r => r.badge === '217261');
+  t('a recorded end beats an inferred one, even an earlier date', Core.fmtDate(b.endDate) === '11/20/2026' &&
+    /reason: Completed/.test(b.reason) && !/no longer on the CRM actives list/.test(b.reason));
+  const flipped = Core.reconcile(beeSt, today, [Core.endedIndexFromLedger(ledger, today), st]).records.find(r => r.badge === '217261');
+  t('whichever order they are given in', Core.fmtDate(flipped.endDate) === '11/20/2026');
+
+  // Ended in CRM on 11/20, back through Beeline on 12/1: a return to add, not an end.
+  const back = bee([['217261', 'Ortiz, Ben', 'Active', 'LLC;North Central;Chicago;1502-18109', '12/1/2026']]);
+  const ret = Core.reconcile(back, today, [st]).records.find(r => r.badge === '217261');
+  t('a Beeline start after the CRM end is a return, left to add to CRM', ret.action === 'addCrm');
+  t('and the reason says why', /ended an earlier CRM assignment on 11\/20\/2026/.test(ret.reason));
+  const sameDay = bee([['217261', 'Ortiz, Ben', 'Active', 'LLC;North Central;Chicago;1502-18109', '11/20/2026']]);
+  t('a start on the day it ended is still that assignment', Core.reconcile(sameDay, today, [st]).records
+    .find(r => r.badge === '217261').action === 'endBeeline');
+}
+
 console.log('— through the endpoint —');
 (async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'functions', 'index.js'), 'utf8');
@@ -287,6 +327,27 @@ console.log('— through the endpoint —');
     ['20750899', 'Ava Reed', SITE, 'Active', '215005', '8/18/2025'], ['20000001', 'Gone Person', SITE, 'Active', '200001', '8/18/2025']]);
   r = await post('crm', day([AVA, BEN, CARA]));
   t('the first CRM view over the last RC export lists nobody', r.code === 200 && r.body.ended.added === 0 && ledger().people.length === 0);
+
+  // The CRM ends report, posted as ?type=ends.
+  files = {}; await post('beeline', beeAoa); await post('crm', day([AVA, CARA]));
+  t('without it, somebody only in Beeline is left to add', snap('217261').action === 'addCrm');
+  r = await post('ends', endsBook([ended(BEN, '11/20/2026', 'Quit')]));
+  t('the ends report is accepted', r.code === 200 && r.body.computed === true);
+  t('and stored in its own slot', !!files['raw/crm-ends-latest.xlsx'] && !files['raw/crm-latest.xlsx'].equals(files['raw/crm-ends-latest.xlsx']));
+  t('the response says what it read', r.body.ends && r.body.ends.rows === 1 && r.body.ends.endInBeeline === 1);
+  t('the snapshot ends him in Beeline, with CRM\'s own date and reason', snap('217261').action === 'endBeeline' &&
+    snap('217261').endDate === '11/20/2026' && snap('217261').endReason === 'Quit');
+  r = await post('crm', day([AVA, CARA]));
+  t('a CRM file arriving later still reads it', snap('217261').action === 'endBeeline' && r.body.ends === undefined);
+  r = await post('beeline', beeAoa);
+  t('and so does a Beeline file', snap('217261').endReason === 'Quit');
+
+  const keep = files['raw/crm-ends-latest.xlsx'];
+  r = await post('ends', day([AVA, CARA]));
+  t('the actives file posted as ends is refused', r.code === 400 && /not the CRM ends report/.test(r.body.error));
+  t('and the ends file already there is kept', files['raw/crm-ends-latest.xlsx'] === keep);
+  r = await post('constructor', day([AVA]));
+  t('an unknown type is refused', r.code === 400);
 
   console.log('— one parser, deployed twice —');
   t('functions/reconcile-core.js is the same file',

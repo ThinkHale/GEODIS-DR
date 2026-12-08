@@ -60,9 +60,9 @@
       // refuses a column of numbers -- "773089" is not a place.
       account: [/^account$/i, /^account name$/i, /^company$/i, /^company name$/i,
                 /\baccount\b(?!\s*(?:number|num\b|no\b|#|id\b))/i],
-      // Only present on the RC "Ended Assignments" report (identical to the active
-      // report plus Actual End Date + End Reason).
-      endReason: [/end reason/i, /termination reason/i, /^reason$/i],
+      // Only on an ends report: the CRM "All GEODIS Ends (30 Days)" view heads it
+      // "Reason Left" (beside "Actual End Date"); the RC report said "End Reason".
+      endReason: [/end reason/i, /reason left/i, /termination reason/i, /^reason$/i],
       // RC person-level id, shown as the "Employee #" column.
       emp: [/legacy contact id/i, /contact id/i, /employee number/i, /employee\s*#/i, /associate number/i],
       /* The associate's number. CRM is the system that actually holds it -- it is
@@ -366,7 +366,15 @@
     return { byBadge: byBadge, byName: byName, has: people.length > 0 };
   }
   /* reconcile() takes an "Ended" sheet, an index already built, or several of
-     either. Where two sources name the same person the later end wins. */
+     either. Where two sources name the same person, an end a report RECORDS
+     beats one the ledger INFERRED from somebody dropping off the actives list:
+     the inferred date is only the first day they were missed, and it carries no
+     reason. Between two of the same kind the later end wins. */
+  function betterEnd(cur, rec) {
+    if (!cur) return true;
+    if (!!cur.removed !== !!rec.removed) return !rec.removed;
+    return !!(rec.endDate && (!cur.endDate || rec.endDate > cur.endDate));
+  }
   function asEndedIndex(x) {
     if (!x) return { byBadge: {}, byName: {}, has: false };
     if (Array.isArray(x)) {
@@ -376,7 +384,7 @@
           [a, b].forEach(function (src) {
             Object.keys(src[side]).forEach(function (k) {
               var cur = out[side][k], rec = src[side][k];
-              if (!cur || (rec.endDate && (!cur.endDate || rec.endDate > cur.endDate))) out[side][k] = rec;
+              if (betterEnd(cur, rec)) out[side][k] = rec;
             });
           });
         });
@@ -1003,6 +1011,14 @@
           if (nk && endedIndex.byName[nk]) { hit = endedIndex.byName[nk]; via = 'name'; }
         }
         if (!hit) return;
+        /* A Beeline assignment that STARTED after the CRM end is a new placement
+           -- the person came back -- so it still needs adding to CRM. Ending it
+           in Beeline would end the job they are working now. */
+        if (hit.endDate && r.beeStart && r.beeStart > hit.endDate) {
+          r.reason += ' They ended an earlier CRM assignment on ' + fmtDate(hit.endDate) +
+            ', before this Beeline start, so this looks like a return to add to CRM.';
+          return;
+        }
         r.action = 'endBeeline';
         r.endDate = hit.endDate;
         r.endReason = hit.endReason;

@@ -233,10 +233,33 @@ and nothing is overwritten: CRM sometimes returns part of a view, and a short fi
 would otherwise mark everybody it left out as missing from the CRM. If the drop is
 real, post the file once with `&force=1` on the URI.
 
+### Ends: the CRM ends report
+
+The crm-reports job also saves **All GEODIS Ends (30 Days)**: the same columns as
+the actives view, plus `Actual End Date` and `Reason Left`, for every GEODIS
+assignment ended in the last 30 days. The Power Automate flow
+**Ends Automation - GEODIS** posts it to `?type=ends` whenever the file changes
+in OneDrive (`CRM Reports/All GEODIS Ends (30 Days).xlsx`), the same way the CRM
+flow posts the actives file.
+
+Somebody on it who is still active in Beeline becomes **End in Beeline**, with
+CRM's own wording: *ended in CRM on 11/20/2026 (reason: Disch - Attendance,
+Pointed Out)*. Its end date and reason also fill the End date and End reason on
+the profile.
+
+- **A file without `Actual End Date` is refused** (`400`, nothing saved), so the
+  actives file posted to the wrong slot cannot pass for a month with no ends.
+- **A Beeline start after the CRM end is a return, not an end.** The person is
+  left as "add to CRM", and the reason says they ended an earlier assignment.
+- **Where it and the ledger below both name somebody, the report is believed**:
+  it has the real date and a reason; the ledger only knows the day they were
+  first missed.
+- The response says what it read: `"ends": { "rows": 697, "endInBeeline": 82 }`.
+
 ### Ends: who dropped off the file
 
-The CRM view lists who is active and has no counterpart for who ended. So an end
-is read from the gap between two files: every time a CRM file arrives it is
+The CRM actives view also says who has gone, by who is missing from it. So an
+end is read from the gap between two files as well: every time a CRM file arrives it is
 compared with the one it is about to replace, and anybody on the old file who is
 not on the new one is written to `raw/crm-ended.json` with the day they were
 first missing. That list is what turns "active in Beeline, not in the CRM" into
@@ -268,7 +291,8 @@ The response to a CRM post says what changed, which is the quickest way to check
 a run: `"ended": { "added": 3, "returned": 0, "listed": 41 }`.
 
 The old **RC Automation - GEODIS** and **Ends Automation - GEODIS** flows were
-turned off on 2026-12-03; both had last run on 2026-11-06. `?type=rcended` still
+turned off on 2026-12-03; both had last run on 2026-11-06. On 2026-12-08 the
+Ends flow was repointed at the CRM ends report (above). `?type=rcended` still
 accepts an RC "Ended Assignments" file, and one left in storage
 (`raw/rcended-latest.xlsx`) is still read beside the ledger until it is deleted.
 
@@ -678,7 +702,7 @@ credentials and bypasses these rules entirely; the browser gets the snapshot fro
 The Power Automate flows authenticate with `x-sync-key`, not with an account, and
 none of them changed. Those are the report-email pushes (`?reqSync=1`,
 `?ptoIntake=1`, `?attendanceImport=1`, `?discrepancyIntake=1`, `?payroll=1` with
-`rows`, `?timesheets=1`, `?plx=1`, `?ilPto=1`) and the original `?type=beeline|crm|rcended` upload.
+`rows`, `?timesheets=1`, `?plx=1`, `?ilPto=1`) and the original `?type=beeline|crm|ends|rcended` upload.
 If a flow starts failing after this change, the sync key is the thing to check —
 not the accounts.
 

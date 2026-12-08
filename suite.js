@@ -171,7 +171,8 @@
     meeting: { range: 'last', from: '', data: null, loading: false, error: '', copied: '' },
     // Staffing › Pipeline: read live from BranchSuite, never stored here.
     pipeline: { data: null, loading: false, error: '', notConfigured: false, flash: '',
-      site: 'all', stage: 'active', branch: 'all' },
+      // `stages` is the address form (BranchSuiteCore.readStages): '' is everyone in play.
+      site: 'all', stages: '', branch: 'all' },
     ilPto: { sync: null },                        // what the PTO tracker flow last did
     auth: { signedIn: false, email: '', account: null, loading: false, error: '' },
     /* `loaded` is all four settings collections; `usersLoaded` is the account
@@ -250,7 +251,7 @@
       state.reqWhen = params.get('when') || 'all';
     } else if (state.view === 'pipeline') {
       state.pipeline.site = routeSite(params, 'pipeline');
-      state.pipeline.stage = routeChoice(params, 'stage', ['active', 'screening', 'ready', 'started', 'exit', 'all'], 'active');
+      state.pipeline.stages = String(params.get('stage') || '').slice(0, 200);
       state.pipeline.branch = params.get('branch') || 'all';
     } else if (state.view === 'payroll') {
       state.payroll.discrepancyStatus = params.get('status') || 'all';
@@ -762,7 +763,7 @@
     } else if (state.view === 'requisitions') {
       extras.health = state.reqHealth; extras[SITE_PARAM.requisitions] = state.reqSite; extras.when = state.reqWhen;
     } else if (state.view === 'pipeline') {
-      extras[SITE_PARAM.pipeline] = state.pipeline.site; extras.stage = state.pipeline.stage === 'active' ? '' : state.pipeline.stage;
+      extras[SITE_PARAM.pipeline] = state.pipeline.site; extras.stage = state.pipeline.stages;
       extras.branch = state.pipeline.branch;
     }
     return extras;
@@ -6759,10 +6760,6 @@
      Pipeline"). Nothing here is stored by the suite: every load asks
      BranchSuite, and Add puts the person straight into a branch's Pipeline,
      so a candidate added on either side is on both. */
-  var PIPE_STAGE_FILTERS = [
-    ['active', 'Still in play'], ['screening', 'Screening'], ['ready', 'Cleared to start'],
-    ['started', 'Started'], ['exit', 'Declined or rejected'], ['all', 'Every stage']
-  ];
   function loadPipelineData() {
     var p = state.pipeline;
     var seq = ++pipelineSeq;
@@ -6808,14 +6805,32 @@
         return '<option value="' + esc(v) + '"' + (p.site === v ? ' selected' : '') + '>' +
           esc(g.site ? g.site + (g.name ? ' · ' + g.name : '') : 'No site') + ' (' + g.candidates.length + ')</option>';
       }).join('') + '</select>' +
-      '<select class="suite-select" id="pipe-stage" aria-label="Stage">' + PIPE_STAGE_FILTERS.map(function (o) {
-        return '<option value="' + o[0] + '"' + (p.stage === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
-      }).join('') + '</select>' +
       (branches.length > 1 ? '<select class="suite-select" id="pipe-branch" aria-label="Branch"><option value="all">All branches</option>' +
         branches.map(function (b) {
           return '<option value="' + esc(b.branchId) + '"' + (p.branch === b.branchId ? ' selected' : '') + '>' + esc(b.branchName) + '</option>';
         }).join('') + '</select>' : '') +
-      '</div>';
+      '</div>' + pipelineStageToggles(d, inMarket);
+  }
+  /* Any combination of stages -- Cleared and the pending ones but not Started,
+     say. Each toggle counts who is at that stage under the other filters, so a
+     stage with nobody in it reads 0 instead of disappearing. */
+  function pipelineStageToggles(d, inMarket) {
+    var p = state.pipeline;
+    var chosen = BranchSuiteCore.readStages(p.stages);
+    var counts = BranchSuiteCore.summarize(BranchSuiteCore.filter(inMarket,
+      { site: p.site, branch: p.branch, query: state.query })).byStage;
+    var preset = function (value, label) {
+      var on = BranchSuiteCore.stagesParam(chosen) === value;
+      return '<button type="button" class="suite-btn' + (on ? ' primary' : '') + '" aria-pressed="' + on +
+        '" data-pipe-stages="' + value + '">' + esc(label) + '</button>';
+    };
+    return '<div class="filter-row pipe-stages" role="group" aria-label="Stages to show">' +
+      preset('', 'Still in play') + preset('every', 'Every stage') +
+      BranchSuiteCore.STAGES.map(function (s) {
+        var on = chosen.indexOf(s.key) !== -1;
+        return '<button type="button" class="suite-btn' + (on ? ' primary' : '') + '" aria-pressed="' + on +
+          '" data-pipe-stage="' + s.key + '">' + (on ? '\u2713 ' : '') + esc(s.label) + ' (' + (counts[s.key] || 0) + ')</button>';
+      }).join('') + '</div>';
   }
   function pipelineTable(group, roster) {
     return '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
@@ -6869,7 +6884,8 @@
         esc(p.error) + ' <button type="button" class="suite-btn" data-pipe-refresh>Try again</button></div></section>';
     }
     var inMarket = BranchSuiteCore.filter(d.candidates, { market: state.market });
-    var shown = BranchSuiteCore.filter(inMarket, { site: p.site, stage: p.stage, branch: p.branch, query: state.query });
+    var stages = BranchSuiteCore.readStages(p.stages);
+    var shown = BranchSuiteCore.filter(inMarket, { site: p.site, stages: stages, branch: p.branch, query: state.query });
     var s = BranchSuiteCore.summarize(inMarket.filter(function (c) { return BranchSuiteCore.stageMeta(c.stage).group !== 'exit'; }));
     var dups = BranchSuiteCore.duplicates(inMarket);
     var noSite = inMarket.filter(function (c) { return !c.site; }).length;
@@ -6907,7 +6923,8 @@
         return '<div class="suite-panel-head"><h2>' + esc(g.site ? 'Site ' + g.site + (g.name ? ' · ' + g.name : '') : 'No site') +
           '</h2><span class="row-sub">' + g.candidates.length + ' candidate' + (g.candidates.length === 1 ? '' : 's') +
           (state.market === 'all' && g.market ? ' · ' + esc(g.market) : '') + '</span></div>' + pipelineTable(g, roster);
-      }).join('') : empty('Nobody matches those filters', inMarket.length ? 'Widen the search, the site or the stage.' : 'The connected branches have nobody on their GEODIS account yet.')) +
+      }).join('') : !stages.length ? empty('No stage chosen', 'Pick one or more stages above, or Still in play.')
+        : empty('Nobody matches those filters', inMarket.length ? 'Widen the search, the site or the stages.' : 'The connected branches have nobody on their GEODIS account yet.')) +
       '</section>' + pipelineBridges(d);
   }
   function pipelineAddModal() {
@@ -7582,6 +7599,10 @@
       if (state.meeting.range !== 'pick') { loadMeeting(); render(); } else render();
       return;
     }
+    var pipeStage = e.target.closest('[data-pipe-stage]');
+    if (pipeStage) { state.pipeline.stages = BranchSuiteCore.toggleStage(state.pipeline.stages, pipeStage.dataset.pipeStage); render(); return; }
+    var pipeStages = e.target.closest('[data-pipe-stages]');
+    if (pipeStages) { state.pipeline.stages = pipeStages.dataset.pipeStages; render(); return; }
     if (e.target.closest('[data-pipe-refresh]')) { state.pipeline.flash = ''; loadPipelineData(); render(); return; }
     if (e.target.closest('[data-pipe-add]')) { if (guard('edit', 'add a candidate')) pipelineAddModal(); return; }
     if (e.target.closest('[data-meeting-refresh]')) { state.meeting.copied = ''; loadMeeting(); render(); return; }
@@ -8468,7 +8489,6 @@
     if (e.target.id === 'req-site') { state.reqSite = e.target.value; render(); return; }
     if (e.target.id === 'req-when') { state.reqWhen = e.target.value; render(); return; }
     if (e.target.id === 'pipe-site') { state.pipeline.site = e.target.value; render(); return; }
-    if (e.target.id === 'pipe-stage') { state.pipeline.stage = e.target.value; render(); return; }
     if (e.target.id === 'pipe-branch') { state.pipeline.branch = e.target.value; render(); return; }
     if (e.target.id === 'task-kind') { state.tasks.kind = e.target.value; render(); }
     if (e.target.id === 'task-status') { state.tasks.status = e.target.value; render(); }

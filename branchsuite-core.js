@@ -47,6 +47,9 @@
   ];
   var STAGE_INDEX = {};
   STAGES.forEach(function (s, i) { STAGE_INDEX[s.key] = i; });
+  var STAGE_KEYS = STAGES.map(function (s) { return s.key; });
+  // What the page shows until someone picks: everyone not declined or rejected.
+  var IN_PLAY = STAGES.filter(function (s) { return s.group !== 'exit'; }).map(function (s) { return s.key; });
   var UNASSIGNED = { '': true, unassigned: true, unknown: true, other: true, none: true,
     'n/a': true, na: true, all: true, '—': true };
   var NO_SITE = 'none';
@@ -162,9 +165,11 @@
       if (f.site === NO_SITE ? !!c.site : text(c.site).toLowerCase() !== text(f.site).toLowerCase()) return false;
     }
     if (f.branch && f.branch !== 'all' && c.branchId !== f.branch) return false;
-    if (f.stage && f.stage !== 'all') {
-      var m = stageMeta(c.stage);
-      if (f.stage === 'active' ? m.group === 'exit' : (STAGE_INDEX[f.stage] !== undefined ? c.stage !== f.stage : m.group !== f.stage)) return false;
+    /* `stages` is the list of stage keys to show. Every stage shows everyone,
+       including a stage BranchSuite has added since this list was written;
+       anything less shows only the stages named. */
+    if (Array.isArray(f.stages) && f.stages.length < STAGE_KEYS.length) {
+      if (f.stages.indexOf(c.stage) === -1) return false;
     }
     var q = text(f.query).toLowerCase();
     if (q) {
@@ -174,6 +179,40 @@
     }
     return true;
   }
+  /* The stage choice as the page's address carries it, and back:
+       ''        everyone still in play (the default)
+       'every'   every stage ('all' is read too, for a typed link)
+       'none'    nothing chosen
+       a group   'active', 'screening', 'ready', 'started' or 'exit'
+       a list    stage keys, comma separated: 'cleared,bg_pending,i9_pending'
+     Unknown keys are dropped, so a link can never filter on something else. */
+  function readStages(value) {
+    var v = text(value).toLowerCase();
+    if (!v || v === 'active') return IN_PLAY.slice();
+    if (v === 'every' || v === 'all') return STAGE_KEYS.slice();
+    if (v === 'none') return [];
+    var group = STAGES.filter(function (s) { return s.group === v; }).map(function (s) { return s.key; });
+    if (group.length) return group;
+    var picked = v.split(',').map(text).filter(function (k) { return STAGE_INDEX[k] !== undefined; });
+    picked = STAGE_KEYS.filter(function (k) { return picked.indexOf(k) !== -1; });
+    return picked.length ? picked : IN_PLAY.slice();
+  }
+  function stagesParam(list) {
+    var keys = STAGE_KEYS.filter(function (k) { return (list || []).indexOf(k) !== -1; });
+    if (!keys.length) return 'none';
+    if (keys.length === STAGE_KEYS.length) return 'every';
+    if (keys.join() === IN_PLAY.join()) return '';
+    return keys.join(',');
+  }
+  /* One stage in or out of the choice; returns the new address form. */
+  function toggleStage(value, key) {
+    var list = readStages(value);
+    if (STAGE_INDEX[key] === undefined) return stagesParam(list);
+    var at = list.indexOf(key);
+    if (at === -1) list.push(key); else list.splice(at, 1);
+    return stagesParam(list);
+  }
+
   function filter(candidates, f) {
     return (candidates || []).filter(function (c) { return matches(c, f); });
   }
@@ -266,7 +305,8 @@
   }
 
   return {
-    STAGES: STAGES, NO_SITE: NO_SITE, APP_URL: APP_URL,
+    STAGES: STAGES, IN_PLAY: IN_PLAY, NO_SITE: NO_SITE, APP_URL: APP_URL,
+    readStages: readStages, stagesParam: stagesParam, toggleStage: toggleStage,
     marketKey: marketKey, stageMeta: stageMeta, siteIndex: siteIndex,
     scopePipeline: scopePipeline, sitesOf: sitesOf, filter: filter, sortCandidates: sortCandidates,
     groupBySite: groupBySite, summarize: summarize, duplicates: duplicates, readAddForm: readAddForm,

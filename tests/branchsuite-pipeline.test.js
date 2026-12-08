@@ -82,8 +82,17 @@ const dups = C.duplicates(chi.candidates);
 t('the same EID in two branches is flagged', dups.length === 1 && dups[0].eid === '10000001');
 
 console.log('— filters —');
-t('"still in play" leaves out declined and rejected', C.filter(all.candidates, { stage: 'active' }).every(c => c.stage !== 'declined'));
-t('stage groups', C.filter(all.candidates, { stage: 'ready' }).map(c => c.id).sort().join() === 'c4,c5');
+t('"still in play" leaves out declined and rejected', C.filter(all.candidates, { stages: C.readStages('') }).every(c => c.stage !== 'declined'));
+t('any mix of stages: cleared and the pending ones, not started',
+  C.filter(all.candidates, { stages: C.readStages('cleared,bg_pending,i9_pending') }).map(c => c.id).sort().join() === 'c1,c4');
+t('every stage shows everyone', C.filter(all.candidates, { stages: C.readStages('every') }).length === all.candidates.length);
+t('no stage shows nobody', C.filter(all.candidates, { stages: C.readStages('none') }).length === 0);
+t('a group name still works in a link', C.readStages('ready').join() === 'cleared,bench,scheduled');
+t('unknown keys in a link are dropped', C.readStages('cleared,evil,started').join() === 'cleared,started');
+t('the default round-trips to an empty address', C.stagesParam(C.readStages('')) === '');
+t('toggling adds and removes one stage',
+  C.toggleStage('', 'started') === 'new,bg_pending,adjudication,i9_pending,cleared,bench,scheduled' &&
+  C.toggleStage('cleared', 'cleared') === 'none' && C.toggleStage('cleared', 'bg_pending') === 'bg_pending,cleared');
 t('No site', C.filter(all.candidates, { site: 'none' }).map(c => c.id).join() === 'c4');
 t('search by EID', C.filter(all.candidates, { query: '10000002' }).map(c => c.id).join() === 'c2');
 t('search by every word', C.filter(all.candidates, { query: 'jordan westside' }).map(c => c.id).join() === 'c5');
@@ -229,14 +238,24 @@ async function pageTests() {
   t('the two-branch EID and the dropped site are both called out', /Only one of them will start them/.test(text()) && /1601/.test(text()));
   t('the connected branches are listed', /Connected branches/.test(text()) && /Westside/.test(text()));
 
-  const stage = $('#pipe-stage');
-  stage.value = 'started';
-  stage.dispatchEvent(new w.Event('change', { bubbles: true }));
+  const press = s => $(s).dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  t('every stage has a toggle', $$('[data-pipe-stage]').length === C.STAGES.length);
+  t('in play is on by default, declined is not',
+    $('[data-pipe-stage="cleared"]').getAttribute('aria-pressed') === 'true' &&
+    $('[data-pipe-stage="declined"]').getAttribute('aria-pressed') === 'false');
+  t('each toggle counts its stage', /Started \(1\)/.test($('[data-pipe-stage="started"]').textContent));
+  // Cleared and scheduled (both in play) off, and everything but Started off.
+  ['new', 'bg_pending', 'adjudication', 'i9_pending', 'cleared', 'bench', 'scheduled'].forEach(k => press('[data-pipe-stage="' + k + '"]'));
   const rows = () => $$('.suite-panel tbody tr').map(r => r.textContent).join('|');
   t('the stage filter narrows the list', /Casey/.test(rows()) && !/Jordan/.test(rows()));
-  t('and is kept in the URL', /stage=started/.test(w.location.search));
-  $('#pipe-stage').value = 'active';
-  $('#pipe-stage').dispatchEvent(new w.Event('change', { bubbles: true }));
+  t('and is kept in the URL', /stage=started(&|$)/.test(w.location.search));
+  press('[data-pipe-stage="bg_pending"]');
+  t('a second stage adds to it', /Casey/.test(rows()) && /Jordan/.test(rows()) && /stage=bg_pending%2Cstarted/.test(w.location.search));
+  press('[data-pipe-stage="started"]');
+  press('[data-pipe-stage="bg_pending"]');
+  t('nothing chosen says so', /No stage chosen/.test(text()));
+  press('[data-pipe-stages=""]');
+  t('Still in play puts the default back', !/stage=/.test(w.location.search) && /Jordan/.test(rows()));
 
   $('[data-pipe-add]').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
   const form = d.querySelector('[data-pipe-form]');

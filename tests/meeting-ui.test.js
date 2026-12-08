@@ -94,7 +94,7 @@ setTimeout(async () => {
   t('Staffing is lit in the sidebar', !!nav && /active/.test(nav.className));
   t('no sidebar entry of its own', !$$('.suite-nav-btn').some(b => /Meeting Prep/.test(b.textContent)));
   const tabs = $$('.page-tabs [data-nav]').map(b => b.textContent.trim());
-  t('a tab beside Beeline requests', tabs.join() === 'Beeline requests,Meeting prep');
+  t('a tab beside Beeline requests and the Pipeline', tabs.join() === 'Beeline requests,Pipeline,Meeting prep');
   t('and it is the selected one', $('.page-tabs [data-nav="meeting"]').getAttribute('aria-selected') === 'true');
   t('asks for the newest against the one before', asked.length >= 1 && !/since=|from=/.test(asked[0]));
 

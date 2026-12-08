@@ -50,6 +50,7 @@ const SUITES = [
   { file: 'plx-history.test.js', name: 'PLX workbook history + Meeting Prep changes', dom: false },
   { file: 'market-workbook.test.js', name: 'a workbook per market, and Chicago untouched by any other', dom: false },
   { file: 'meeting-ui.test.js', name: 'the Meeting Prep page (DOM)', dom: true },
+  { file: 'branchsuite-pipeline.test.js', name: 'Staffing › Pipeline: the BranchSuite Pipeline by market and site', dom: false },
   { file: 'req-sync.test.js', name: 'Beeline req exports arriving by email', dom: false },
   { file: 'auth.test.js', name: 'accounts, roles and permissions', dom: false },
   { file: 'auth-gate.test.js', name: 'the sign-in gate and what each role reaches (DOM)', dom: true },

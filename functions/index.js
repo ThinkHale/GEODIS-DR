@@ -45,10 +45,17 @@ const crypto = require('crypto');
 const Contacts = require('./contacts-core.js');
 const Auth = require('./auth-core.js');
 const MarketAccess = require('./market-access-core.js');
+const BranchSuiteCore = require('./branchsuite-core.js');
 
 // Shared secret proving a request came from our Power Automate flow.
 // Set with: firebase functions:secrets:set SYNC_KEY
 const SYNC_KEY = defineSecret('SYNC_KEY');
+// The key BranchSuite's `geodisBridge` function expects, so this function can read and add to the
+// Pipeline of the branches bridged to GEODIS. The SAME value is set on the branchsuite project.
+// Set with: firebase functions:secrets:set GEODIS_BRIDGE_KEY   (see SETUP.md, "The BranchSuite Pipeline")
+const GEODIS_BRIDGE_KEY = defineSecret('GEODIS_BRIDGE_KEY');
+const BRANCHSUITE_BRIDGE_URL = process.env.BRANCHSUITE_BRIDGE_URL ||
+  'https://us-central1-branchsuite.cloudfunctions.net/geodisBridge';
 
 admin.initializeApp();
 const bucket = admin.storage().bucket();
@@ -3134,6 +3141,105 @@ async function handleSignIn(req, res) {
   res.status(200).json({ ok: true, user: Auth.normalizeUser(rec) });
 }
 
+/* ---------- the BranchSuite Pipeline ----------
+   The candidates the branches are working for GEODIS. They live in BranchSuite
+   and nowhere else: GET asks BranchSuite for them every time, POST adds a new
+   one there. Which branches feed which market is set in BranchSuite (Setup >
+   GEODIS suite), and BranchSuite only answers for the markets sent here, which
+   are the caller's own. branchsuite-core.js then drops any site whose market in
+   Settings > Locations disagrees with the branch's bridge.
+
+   No secret ever reaches the browser: the key lives in this function only. */
+async function callBranchSuite(body) {
+  let key = '';
+  try { key = GEODIS_BRIDGE_KEY.value() || ''; } catch (err) { key = ''; }
+  if (!key) return { status: 0, data: null, notConfigured: true };
+  const r = await fetch(BRANCHSUITE_BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-geodis-key': key },
+    body: JSON.stringify(Object.assign({ v: 1 }, body)),
+    signal: AbortSignal.timeout(20000)
+  });
+  let data = null;
+  try { data = await r.json(); } catch (err) { data = null; }
+  return { status: r.status, data: data };
+}
+/* null for an account that sees every market, else the markets it may see. An
+   account restricted to markets none of which are usable sends an empty list,
+   which BranchSuite answers with nothing -- never with everything. */
+function pipelineMarkets(actor) {
+  return MarketAccess.hasRestriction(actor) ? Array.from(MarketAccess.allowedMarkets(actor)) : null;
+}
+function bridgeFailure(res, out) {
+  if (out.notConfigured) {
+    res.status(503).json({ ok: false, notConfigured: true,
+      error: 'The BranchSuite Pipeline is not connected yet: the GEODIS_BRIDGE_KEY secret is not set on this function. See SETUP.md, "The BranchSuite Pipeline".' });
+    return;
+  }
+  if (out.status === 401) {
+    console.warn('BranchSuite refused the GEODIS bridge key.');
+    res.status(502).json({ ok: false, error: 'BranchSuite did not accept this suite\'s bridge key. The GEODIS_BRIDGE_KEY secret must be the same on both projects.' });
+    return;
+  }
+  res.status(502).json({ ok: false, error: 'BranchSuite did not answer (' + (out.status || 'no response') + '). Try again in a minute.' });
+}
+async function scopedPipeline(actor) {
+  const markets = pipelineMarkets(actor);
+  const out = await callBranchSuite({ op: 'pipeline', markets: markets });
+  if (out.status !== 200 || !out.data || !out.data.ok) return { failed: out };
+  const locations = await readJsonArray(COLLECTIONS.locations.path);
+  return { scoped: BranchSuiteCore.scopePipeline(out.data, { allowed: markets, locations: locations }), markets: markets };
+}
+async function handlePipeline(req, res) {
+  setKvCors(res);
+  if (req.method === 'OPTIONS') { res.status(204).send(''); return; }
+  res.set('Cache-Control', 'no-store');
+  if (req.method === 'GET') {
+    const actor = await requireUser(req, res, 'view');
+    if (!actor) return;
+    try {
+      const r = await scopedPipeline(actor);
+      if (r.failed) { bridgeFailure(res, r.failed); return; }
+      res.status(200).json(Object.assign({ ok: true, fetchedAt: new Date().toISOString() }, r.scoped));
+    } catch (err) {
+      console.error('BranchSuite Pipeline read failed: ' + (err && err.name));
+      res.status(502).json({ ok: false, error: 'BranchSuite could not be reached. Try again in a minute.' });
+    }
+    return;
+  }
+  if (req.method !== 'POST') { res.status(405).json({ ok: false, error: 'GET or POST only' }); return; }
+  if (req.get('origin') !== NOTES_ORIGIN) { res.status(403).json({ ok: false, error: 'Forbidden origin' }); return; }
+  const actor = await requireUser(req, res, 'edit');
+  if (!actor) return;
+  const b = req.body && typeof req.body === 'object' ? req.body : {};
+  try {
+    /* The branch and location must be one this account can see right now --
+       after the market filter AND the Locations check. Asking BranchSuite for
+       the scoped view first costs one more call and is the only way to refuse
+       a site that BranchSuite alone would have let through. */
+    const r = await scopedPipeline(actor);
+    if (r.failed) { bridgeFailure(res, r.failed); return; }
+    const bridge = r.scoped.bridges.filter(x => x.branchId === String(b.branchId || ''))[0];
+    const unit = bridge && bridge.units.filter(u => u.id === String(b.unitId || '') && u.site)[0];
+    if (!unit) {
+      res.status(403).json({ ok: false, error: 'That branch and site are not in your markets, or the site is not tied in BranchSuite.' });
+      return;
+    }
+    const out = await callBranchSuite({
+      op: 'add', markets: r.markets, branchId: bridge.branchId, unitId: unit.id,
+      firstName: b.firstName, lastName: b.lastName, eid: b.eid, position: b.position, shift: b.shift, notes: b.notes,
+      addedBy: { name: actor.name || String(actor.email || '').split('@')[0] }
+    });
+    if (out.notConfigured || out.status === 401 || out.status >= 500 || !out.data) { bridgeFailure(res, out); return; }
+    if (!out.data.ok) { res.status(out.status === 409 ? 409 : 400).json({ ok: false, error: out.data.error || 'BranchSuite refused that.' }); return; }
+    console.log('Added a BranchSuite candidate for ' + bridge.branchId + ' at site ' + unit.site + '.');
+    res.status(200).json({ ok: true, candidate: out.data.candidate, branchName: bridge.branchName, site: unit.site });
+  } catch (err) {
+    console.error('BranchSuite Pipeline add failed: ' + (err && err.name));
+    res.status(502).json({ ok: false, error: 'BranchSuite could not be reached, so nobody was added. Try again in a minute.' });
+  }
+}
+
 /* ---------- the reconciliation snapshot ----------
    The roster: every active assignment, with names, badges and employee ids. It
    used to be fetched straight from a public Storage URL, which meant the front
@@ -3171,7 +3277,7 @@ function parseToState(buffer, side) {
   return Core.buildState(aoa, side);
 }
 
-exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY] }, async (req, res) => {
+exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY, GEODIS_BRIDGE_KEY] }, async (req, res) => {
   try {
     // Shared browser stores (notes + status overrides). Separate from the sync path.
     if (req.query.notes !== undefined) {
@@ -3198,6 +3304,7 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY] }, a
     if (req.query.ilPto !== undefined) { await handleIlPto(req, res); return; }
     if (req.query.schedule !== undefined) { await handleSchedule(req, res); return; }
     if (req.query.coverage !== undefined) { await handleCoverage(req, res); return; }
+    if (req.query.pipeline !== undefined) { await handlePipeline(req, res); return; }
     // Suite collections: ?attendance=1, ?timeoff=1, ?requisitions=1, ?performance=1
     const collectionKey = Object.keys(COLLECTIONS).find(k => req.query[k] !== undefined);
     if (collectionKey) {

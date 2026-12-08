@@ -812,6 +812,76 @@ nothing about openings, so saving it on its own would blank the previous day's
 counts. Once the loaded files between them carry every column the board saves
 itself; until then the tab names the missing column and offers to save anyway.
 
+## The BranchSuite Pipeline
+
+Staffing › **Pipeline** lists the candidates the branches are working for each
+GEODIS site. They live in BranchSuite, in each branch's Pipeline, and **the
+suite keeps no copy**: every load asks BranchSuite, and **Add candidate** writes
+a new candidate straight into a branch's Pipeline. With one record there is
+nothing to sync: someone a branch adds shows here on the next load, and someone
+added here is already in the branch's Pipeline.
+
+```text
+browser  ->  syncReport ?pipeline=1  (requireUser, market scope)
+                 |  x-geodis-key (GEODIS_BRIDGE_KEY)
+                 v
+          BranchSuite geodisBridge  ->  candidates on each bridged branch's GEODIS account
+```
+
+### Which branches feed which market
+
+A branch shares its GEODIS candidates only when a manager of that branch turns
+it on in BranchSuite, **Setup › GEODIS suite**, by choosing:
+
+- the branch's **GEODIS account**,
+- the **market** it staffs (the suite's spelling: `Chicago`, `St. Louis`), and
+- the **site number** of each of the account's locations (`1502`, `1536`, ...).
+  A number already in a location's name is filled in (`1536 - Redbull`,
+  `.../Romeoville, IL/1502`); the Edwardsville locations are named without one
+  and are typed once.
+
+That is the bridge, and it lives in BranchSuite (`geodisBridge/{branchId}`)
+because BranchSuite owns the data. Several branches may bridge to one market,
+and several may tie a location to the same site: a site's pipeline is everyone
+any of them has put there.
+
+A candidate reaches the suite when the branch puts the **GEODIS account** on
+them in its Pipeline; their **location** decides the site. Nothing else in the
+branch is shared.
+
+### What keeps Chicago's pipeline Chicago's
+
+Three checks, in order:
+
+1. BranchSuite answers only for the markets the function sends, which are the
+   signed-in account's markets (`MarketAccess.allowedMarkets`; an account with
+   no restriction sends `null`, one restricted to nothing usable sends `[]` and
+   gets nothing).
+2. `BranchSuiteCore.scopePipeline()` drops any location tied to a site that
+   Settings › Locations lists under **another** market than the branch's bridge,
+   with its candidates, and says so on the page. A Chicago branch tying a
+   location to a St. Louis site shows those people to neither market until one
+   side is corrected. A site Locations does not list is trusted to the bridge.
+3. An add is refused unless the branch and location are in the caller's scoped
+   view (after 1 and 2), and BranchSuite checks the market again itself.
+
+### What crosses
+
+Name, EID, stage, branch, location/site, position, shift, start and process
+dates, recruiter initials, whether they are on an order. **Never** phone, email,
+SSN or last 4, DOB, notes, screening or DNR. An add carries a note for the
+branch, which BranchSuite refuses if it holds contact details. The new
+candidate starts at **Applied**, created by "GEODIS suite", with "Added from the
+GEODIS suite by <name>" at the top of its notes; the branch screens them from there.
+
+An EID already in that branch's Pipeline is refused with the name it is under,
+so the same person is never added twice; the branch puts the GEODIS account on
+the existing candidate instead. The same EID in **two** branches' Pipelines is
+allowed and flagged on the page.
+
+A candidate whose EID matches a roster profile's CRM Employee Number links to
+that profile ("On the roster").
+
 ## Connecting the workbook roster to profiles
 
 Three identifiers, and no single source states more than two of them:

@@ -682,6 +682,41 @@ none of them changed. Those are the report-email pushes (`?reqSync=1`,
 If a flow starts failing after this change, the sync key is the thing to check —
 not the accounts.
 
+## The BranchSuite Pipeline
+
+Staffing › Pipeline reads and adds to the branches' BranchSuite Pipelines (see
+DATA_MODEL.md, "The BranchSuite Pipeline"). The two Firebase projects share one
+secret, `GEODIS_BRIDGE_KEY`: this function sends it, BranchSuite's
+`geodisBridge` function checks it. It never reaches a browser.
+
+**Order matters**: `syncReport` declares the secret, so a deploy of this function
+fails until the secret exists here. Set it on both projects first.
+
+1. Make one long random value (at least 32 characters), e.g. `openssl rand -base64 48`.
+2. Set it on **both** projects, the same value:
+
+   ```sh
+   firebase functions:secrets:set GEODIS_BRIDGE_KEY --project branchsuite
+   firebase functions:secrets:set GEODIS_BRIDGE_KEY --project geodis-dr
+   ```
+
+3. Deploy BranchSuite first (functions, rules, hosting), then this function.
+4. In BranchSuite, a manager of each branch that staffs GEODIS opens **Setup ›
+   GEODIS suite**, picks the GEODIS account, the market and each location's
+   site, and saves.
+5. Check: Staffing › Pipeline lists that branch under *Connected branches*.
+
+`BRANCHSUITE_BRIDGE_URL` (an environment variable) overrides the default
+`https://us-central1-branchsuite.cloudfunctions.net/geodisBridge`.
+
+What the page says when it is not working:
+
+| Message | Meaning |
+| --- | --- |
+| *not connected yet: the GEODIS_BRIDGE_KEY secret is not set* | step 2 was not done for geodis-dr |
+| *did not accept this suite's bridge key* | the two projects hold different values |
+| *No branch shares its Pipeline with ...* | no branch has turned the bridge on for that market (step 4) |
+
 ## What's already verified vs. what needs your environment
 
 Everything in `reconcile-core.js`, the Cloud Function's parsing and
@@ -700,14 +735,14 @@ one inside `functions/` for the Cloud Function (Cloud Functions can't reach
 outside their own folder at deploy time): `reconcile-core.js`, `reqs-core.js`,
 `schedule-core.js`, `shift-key.js`, `timeoff-core.js`, `tasks-core.js`,
 `contacts-core.js`, `pipeline-core.js`, `payroll-core.js`, `auth-core.js`,
-`market-access-core.js`, `plx-history-core.js`.
+`market-access-core.js`, `plx-history-core.js`, `branchsuite-core.js`.
 
 If you change one, change both copies. To check them all at once:
 
 ```sh
 for f in reconcile-core reqs-core schedule-core shift-key timeoff-core \
          tasks-core contacts-core pipeline-core payroll-core auth-core \
-         market-access-core plx-history-core; do
+         market-access-core plx-history-core branchsuite-core; do
   diff -q "$f.js" "functions/$f.js" || echo "DRIFTED: $f.js"
 done
 ```

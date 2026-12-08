@@ -238,9 +238,9 @@ real, post the file once with `&force=1` on the URI.
 The crm-reports job also saves **All GEODIS Ends (30 Days)**: the same columns as
 the actives view, plus `Actual End Date` and `Reason Left`, for every GEODIS
 assignment ended in the last 30 days. The Power Automate flow
-**Ends Automation - GEODIS** posts it to `?type=ends` whenever the file changes
-in OneDrive (`CRM Reports/All GEODIS Ends (30 Days).xlsx`), the same way the CRM
-flow posts the actives file.
+**CRM Ends Automation - GEODIS** (a copy of the CRM flow, built 2026-12-08) posts
+it to `?type=ends` whenever `CRM Reports/All GEODIS Ends (30 Days).xlsx` changes
+in OneDrive, the same way the CRM flow posts the actives file.
 
 Somebody on it who is still active in Beeline becomes **End in Beeline**, with
 CRM's own wording: *ended in CRM on 11/20/2026 (reason: Disch - Attendance,
@@ -291,8 +291,8 @@ The response to a CRM post says what changed, which is the quickest way to check
 a run: `"ended": { "added": 3, "returned": 0, "listed": 41 }`.
 
 The old **RC Automation - GEODIS** and **Ends Automation - GEODIS** flows were
-turned off on 2026-12-03; both had last run on 2026-11-06. On 2026-12-08 the
-Ends flow was repointed at the CRM ends report (above). `?type=rcended` still
+turned off on 2026-12-03; both had last run on 2026-11-06, and stay off: the CRM
+ends report has its own flow (above). `?type=rcended` still
 accepts an RC "Ended Assignments" file, and one left in storage
 (`raw/rcended-latest.xlsx`) is still read beside the ledger until it is deleted.
 

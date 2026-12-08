@@ -95,8 +95,8 @@
   ];
   var NAV_GROUPS = ['', 'Every day', 'People', 'Hiring and pay'];
   // Which sidebar entry is lit for a view that has none of its own.
-  var NAV_PARENT = { profile: 'associates', attendance: 'coverage', meeting: 'requisitions' };
-  var VALID_VIEWS = NAV.map(function (n) { return n.key; }).concat(['profile', 'attendance', 'meeting', 'settings']);
+  var NAV_PARENT = { profile: 'associates', attendance: 'coverage', meeting: 'requisitions', pipeline: 'requisitions' };
+  var VALID_VIEWS = NAV.map(function (n) { return n.key; }).concat(['profile', 'attendance', 'meeting', 'pipeline', 'settings']);
   /* Old links and bookmarks keep working. The Data page's one export now sits
      on Associates, and Settings › Connections is a tab there too. */
   function redirectRoute(view, tab) {
@@ -168,6 +168,9 @@
     plx: { sync: null, busy: false, note: '' },   // the last PLX workbook uploaded
     // Meeting Prep: which window is compared, and the comparison the server sent.
     meeting: { range: 'last', from: '', data: null, loading: false, error: '', copied: '' },
+    // Staffing › Pipeline: read live from BranchSuite, never stored here.
+    pipeline: { data: null, loading: false, error: '', notConfigured: false, flash: '',
+      site: 'all', stage: 'active', branch: 'all' },
     ilPto: { sync: null },                        // what the PTO tracker flow last did
     auth: { signedIn: false, email: '', account: null, loading: false, error: '' },
     /* `loaded` is all four settings collections; `usersLoaded` is the account
@@ -207,7 +210,7 @@
      link copied from one page could quietly filter another. Each now has its
      own name; the old `site` is still read so links already shared keep working. */
   var SITE_PARAM = { coverage: 'location', attendance: 'attendanceSite', requisitions: 'workSite',
-    payroll: 'payrollSite' };
+    payroll: 'payrollSite', pipeline: 'pipeSite' };
   function routeSite(params, view) {
     return params.get(SITE_PARAM[view]) || params.get('site') || 'all';
   }
@@ -244,6 +247,10 @@
     } else if (state.view === 'requisitions') {
       state.reqHealth = params.get('health') || 'all'; state.reqSite = routeSite(params, 'requisitions');
       state.reqWhen = params.get('when') || 'all';
+    } else if (state.view === 'pipeline') {
+      state.pipeline.site = routeSite(params, 'pipeline');
+      state.pipeline.stage = routeChoice(params, 'stage', ['active', 'screening', 'ready', 'started', 'exit', 'all'], 'active');
+      state.pipeline.branch = params.get('branch') || 'all';
     } else if (state.view === 'payroll') {
       state.payroll.discrepancyStatus = params.get('status') || 'all';
       state.payroll.discrepancyLocation = routeSite(params, 'payroll');
@@ -288,6 +295,8 @@
     // A site belongs to a market, so a site chosen in the previous one would filter
     // the new market to nothing and read as an empty tab.
     state.reqSite = 'all';
+    state.pipeline.site = 'all';
+    state.pipeline.branch = 'all';
     try { localStorage.setItem(MARKET_KEY, m); } catch (e) { /* private mode */ }
     if (!fromRecon) {
       document.dispatchEvent(new CustomEvent('geodis:market', { detail: { market: m, source: 'suite' } }));
@@ -750,6 +759,9 @@
       extras.needs = state.timeoff.needsAction ? '1' : ''; extras.completed = state.timeoff.showCompleted ? '1' : '';
     } else if (state.view === 'requisitions') {
       extras.health = state.reqHealth; extras[SITE_PARAM.requisitions] = state.reqSite; extras.when = state.reqWhen;
+    } else if (state.view === 'pipeline') {
+      extras[SITE_PARAM.pipeline] = state.pipeline.site; extras.stage = state.pipeline.stage === 'active' ? '' : state.pipeline.stage;
+      extras.branch = state.pipeline.branch;
     }
     return extras;
   }
@@ -824,6 +836,7 @@
       overview: ['Overview', 'What needs doing today'],
       tasks: ['Tasks', 'Work that is outstanding, wherever it was raised'],
       meeting: ['Staffing', 'Open positions and what changed in the PLX workbook'],
+      pipeline: ['Staffing', 'Who the branches are working for each site, from BranchSuite'],
       associates: ['Associates', 'Everyone on the roster'],
       profile: ['Associate Profile', 'Assignment, attendance and time off'],
       coverage: ['On-Premise', 'Who is scheduled, and who is actually here'],
@@ -6738,8 +6751,223 @@
     return pageTabs('On-Premise sections', [['coverage', 'Who is here'], ['attendance', 'Attendance']],
       state.view, 'data-nav');
   }
+  /* ---------- Staffing › Pipeline: the BranchSuite Pipeline ----------
+     Who the branches are working for each GEODIS site, read live from
+     BranchSuite (branchsuite-core.js, DATA_MODEL.md "The BranchSuite
+     Pipeline"). Nothing here is stored by the suite: every load asks
+     BranchSuite, and Add puts the person straight into a branch's Pipeline,
+     so a candidate added on either side is on both. */
+  var PIPE_STAGE_FILTERS = [
+    ['active', 'Still in play'], ['screening', 'Screening'], ['ready', 'Cleared to start'],
+    ['started', 'Started'], ['exit', 'Declined or rejected'], ['all', 'Every stage']
+  ];
+  function loadPipelineData() {
+    var p = state.pipeline;
+    var seq = ++pipelineSeq;
+    p.loading = true;
+    p.error = '';
+    return SuiteData.loadPipeline().then(function (d) {
+      if (seq !== pipelineSeq) return;
+      p.data = d;
+      p.notConfigured = false;
+    }).catch(function (err) {
+      if (seq !== pipelineSeq) return;
+      p.notConfigured = !!err.notConfigured;
+      p.error = err.denied ? 'This account cannot read the Pipeline.' : (err.message || 'BranchSuite could not be reached.');
+    }).then(function () {
+      if (seq !== pipelineSeq) return;
+      p.loading = false;
+      if (state.view === 'pipeline') render();
+    });
+  }
+  var pipelineSeq = 0;
+  /* EID -> profile, so a candidate who has started (and is on the CRM roster)
+     opens their profile. The EID is the CRM Employee Number on both sides. */
+  function pipelineRosterIndex() {
+    var map = new Map();
+    state.profiles.forEach(function (p) {
+      var eid = String(p.empNumber || '').trim();
+      if (eid) map.set(eid, p);
+    });
+    return map;
+  }
+  function pipelineFilters(d, inMarket) {
+    var p = state.pipeline;
+    var sites = BranchSuiteCore.groupBySite(inMarket);
+    var branches = (d.bridges || []).filter(function (b) {
+      return state.market === 'all' || BranchSuiteCore.marketKey(b.market) === BranchSuiteCore.marketKey(state.market);
+    });
+    return '<div class="filter-row">' +
+      '<input class="suite-input" id="suite-search" value="' + esc(state.query) +
+      '" placeholder="Search by name, EID, branch, site or position…">' +
+      '<select class="suite-select" id="pipe-site" aria-label="Site"><option value="all">All sites</option>' +
+      sites.map(function (g) {
+        var v = g.site || BranchSuiteCore.NO_SITE;
+        return '<option value="' + esc(v) + '"' + (p.site === v ? ' selected' : '') + '>' +
+          esc(g.site ? g.site + (g.name ? ' · ' + g.name : '') : 'No site') + ' (' + g.candidates.length + ')</option>';
+      }).join('') + '</select>' +
+      '<select class="suite-select" id="pipe-stage" aria-label="Stage">' + PIPE_STAGE_FILTERS.map(function (o) {
+        return '<option value="' + o[0] + '"' + (p.stage === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+      }).join('') + '</select>' +
+      (branches.length > 1 ? '<select class="suite-select" id="pipe-branch" aria-label="Branch"><option value="all">All branches</option>' +
+        branches.map(function (b) {
+          return '<option value="' + esc(b.branchId) + '"' + (p.branch === b.branchId ? ' selected' : '') + '>' + esc(b.branchName) + '</option>';
+        }).join('') + '</select>' : '') +
+      '</div>';
+  }
+  function pipelineTable(group, roster) {
+    return '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
+      '<th>Candidate</th><th>EID</th><th>Stage</th><th>Branch</th><th>Position</th><th>Start</th><th>Added</th>' +
+      '</tr></thead><tbody>' + group.candidates.map(function (c) {
+        var m = BranchSuiteCore.stageMeta(c.stage, c.stageLabel);
+        var onRoster = c.eid ? roster.get(c.eid) : null;
+        var cls = m.group === 'exit' ? 'closed' : m.group === 'started' ? '' : m.group === 'ready' ? 'info' : 'pending';
+        var url = BranchSuiteCore.candidateUrl(c);
+        return '<tr><td>' + (url ? extLink(url, BranchSuiteCore.fullName(c), 'link') : esc(BranchSuiteCore.fullName(c))) +
+          (onRoster ? '<div class="row-sub"><a href="' + routeHref('profile', onRoster.badge) + '" data-profile="' + esc(onRoster.badge) +
+            '">On the roster · ' + esc(onRoster.status || '') + '</a></div>' : '') +
+          (c.unitName && !group.site ? '<div class="row-sub">' + esc(c.unitName) + '</div>' : '') + '</td>' +
+          '<td>' + (c.eid ? esc(c.eid) : '<span class="row-sub">none yet</span>') + '</td>' +
+          '<td><span class="status ' + cls + '">' + esc(m.label) + '</span>' + (c.onOrder ? '<div class="row-sub">On an order</div>' : '') + '</td>' +
+          '<td>' + esc(c.branchName) + (c.recruiterInitials ? '<div class="row-sub">' + esc(c.recruiterInitials) + '</div>' : '') + '</td>' +
+          '<td>' + esc([c.position, c.shift].filter(Boolean).join(' · ') || '—') + '</td>' +
+          '<td>' + esc(c.startDate ? shortDay(c.startDate) : '—') + '</td>' +
+          '<td>' + esc(c.processDate ? shortDay(c.processDate) : '—') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+  function shortDay(iso) {
+    var d = new Date(String(iso) + 'T12:00:00');
+    return isNaN(d.getTime()) ? String(iso) : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  /* Which branch feeds which site, so a site nobody is recruiting for is plain
+     to see, and so is the one fed by a branch in the wrong market. */
+  function pipelineBridges(d) {
+    var bridges = (d.bridges || []).filter(function (b) {
+      return state.market === 'all' || BranchSuiteCore.marketKey(b.market) === BranchSuiteCore.marketKey(state.market);
+    });
+    if (!bridges.length) return '';
+    return '<details class="meeting-fold meeting-section"><summary><b>Connected branches</b><span class="meeting-sub">' +
+      bridges.length + ' branch' + (bridges.length === 1 ? '' : 'es') + ' · set in BranchSuite, Setup › GEODIS suite</span></summary>' +
+      '<div class="suite-table-wrap"><table class="suite-table"><thead><tr><th>Branch</th><th>Market</th><th>Sites</th><th>Locations with no site</th></tr></thead><tbody>' +
+      bridges.map(function (b) {
+        var tied = b.units.filter(function (u) { return u.site; });
+        var untied = b.units.filter(function (u) { return !u.site; });
+        return '<tr><td>' + esc(b.branchName) + (b.branchCode ? '<div class="row-sub">' + esc(b.branchCode) + '</div>' : '') + '</td>' +
+          '<td>' + esc(b.market) + '</td><td>' + (tied.length ? tied.map(function (u) { return esc(u.site); })
+            .filter(function (s, i, a) { return a.indexOf(s) === i; }).join(', ') : '—') + '</td>' +
+          '<td>' + (untied.length ? esc(untied.map(function (u) { return u.name; }).join('; ')) : '—') + '</td></tr>';
+      }).join('') + '</tbody></table></div></details>';
+  }
+  function pipelineView() {
+    var p = state.pipeline, d = p.data;
+    if (!d && !p.loading && !p.error) loadPipelineData();
+    if (p.loading && !d) return loadingPanel('the BranchSuite Pipeline');
+    if (p.error && !d) {
+      return '<section class="suite-panel"><div class="workflow-empty' + (p.notConfigured ? '' : ' warn-text') + '" role="alert">' +
+        esc(p.error) + ' <button type="button" class="suite-btn" data-pipe-refresh>Try again</button></div></section>';
+    }
+    var inMarket = BranchSuiteCore.filter(d.candidates, { market: state.market });
+    var shown = BranchSuiteCore.filter(inMarket, { site: p.site, stage: p.stage, branch: p.branch, query: state.query });
+    var s = BranchSuiteCore.summarize(inMarket.filter(function (c) { return BranchSuiteCore.stageMeta(c.stage).group !== 'exit'; }));
+    var dups = BranchSuiteCore.duplicates(inMarket);
+    var noSite = inMarket.filter(function (c) { return !c.site; }).length;
+    var warnings = (d.warnings || []).slice();
+    if (noSite) warnings.push(noSite + ' candidate(s) are on a GEODIS location with no site number. The branch ties the location to a site in BranchSuite, Setup › GEODIS suite.');
+    dups.forEach(function (x) {
+      warnings.push(x.name + ' (EID ' + x.eid + ') is in ' + x.candidates.map(function (c) { return c.branchName; }).join(' and ') +
+        '’s Pipelines. Only one of them will start them.');
+    });
+    if (d.truncated) warnings.push('BranchSuite sent its limit of candidates, so some are not shown.');
+    var canAdd = mayEdit() && BranchSuiteCore.sitesOf(d.bridges, state.market).length;
+    var roster = pipelineRosterIndex();
+    var groups = BranchSuiteCore.groupBySite(shown);
+
+    var top = '<div class="module-toolbar"><p>The candidates the branches are working for each site, live from BranchSuite' +
+      (d.fetchedAt ? ' · read ' + esc(ageLabel(d.fetchedAt)) : '') + '. A branch adds someone here by putting the GEODIS account and location on them in its Pipeline.</p>' +
+      '<span class="meeting-actions"><button type="button" class="suite-btn" data-pipe-refresh' + (p.loading ? ' disabled' : '') + '>' +
+      (p.loading ? 'Refreshing…' : 'Refresh') + '</button>' +
+      (canAdd ? '<button type="button" class="suite-btn primary" data-pipe-add>+ Add candidate</button>' : '') + '</span></div>' +
+      (p.flash ? '<p class="meeting-window" role="status">' + esc(p.flash) + '</p>' : '') +
+      (p.error ? '<p class="warn-text" role="alert">' + esc(p.error) + '</p>' : '');
+    var metrics = '<div class="metric-strip">' +
+      metric('In the pipeline', String(s.total), 'Not counting declined or rejected', '') +
+      metric('Screening', String(s.screening), 'Applied through I-9 pending', 'orange') +
+      metric('Cleared to start', String(s.ready), 'Cleared, bench or scheduled', '') +
+      metric('Started', String(s.started), 'Still active in BranchSuite', 'green') + '</div>';
+    if (!(d.bridges || []).length) {
+      return top + '<section class="suite-panel"><div class="workflow-empty">No branch shares its Pipeline with ' +
+        (state.market === 'all' ? 'your markets' : esc(state.market)) + ' yet. A manager of the branch turns it on in BranchSuite, ' +
+        'under Setup › GEODIS suite, by choosing the market and tying each GEODIS location to its site.</div></section>';
+    }
+    return top + metrics + (warnings.length ? warnList(warnings) : '') +
+      '<section class="suite-panel">' + pipelineFilters(d, inMarket) +
+      (groups.length ? groups.map(function (g) {
+        return '<div class="suite-panel-head"><h2>' + esc(g.site ? 'Site ' + g.site + (g.name ? ' · ' + g.name : '') : 'No site') +
+          '</h2><span class="row-sub">' + g.candidates.length + ' candidate' + (g.candidates.length === 1 ? '' : 's') +
+          (state.market === 'all' && g.market ? ' · ' + esc(g.market) : '') + '</span></div>' + pipelineTable(g, roster);
+      }).join('') : empty('Nobody matches those filters', inMarket.length ? 'Widen the search, the site or the stage.' : 'The connected branches have nobody on their GEODIS account yet.')) +
+      '</section>' + pipelineBridges(d);
+  }
+  function pipelineAddModal() {
+    var d = state.pipeline.data;
+    var sites = d ? BranchSuiteCore.sitesOf(d.bridges, state.market) : [];
+    if (!sites.length) return;
+    var first = state.pipeline.site !== 'all' && sites.filter(function (s) { return s.site === state.pipeline.site; })[0] || sites[0];
+    document.body.insertAdjacentHTML('beforeend',
+      '<div class="suite-modal-backdrop" id="suite-modal"><div class="suite-modal">' +
+      '<div class="suite-modal-head"><h3 id="suite-modal-title">Add to a branch’s Pipeline</h3>' +
+      '<button type="button" class="suite-btn" data-close aria-label="Close dialog">&times;</button></div>' +
+      '<form class="suite-form" data-pipe-form>' +
+      '<p class="perf-note full">They go into the branch’s BranchSuite Pipeline as a new candidate on its GEODIS account, at this site, ' +
+      'and show here straight away. The branch screens them from there. Do not type phone numbers, emails or SSNs: BranchSuite refuses them.</p>' +
+      '<label class="suite-field"><span>Site</span><select name="site" id="pipe-add-site" autofocus>' +
+      sites.map(function (s) {
+        return '<option value="' + esc(s.site) + '"' + (s === first ? ' selected' : '') + '>' + esc(s.site + (s.name ? ' · ' + s.name : '') +
+          (state.market === 'all' ? ' (' + s.market + ')' : '')) + '</option>';
+      }).join('') + '</select></label>' +
+      '<label class="suite-field"><span>Branch</span><select name="branchId" id="pipe-add-branch">' + pipelineBranchOptions(first) + '</select></label>' +
+      '<label class="suite-field"><span>First name</span><input name="firstName" required maxlength="60" autocomplete="off"></label>' +
+      '<label class="suite-field"><span>Last name</span><input name="lastName" required maxlength="60" autocomplete="off"></label>' +
+      '<label class="suite-field"><span>EID <small>(if they have one)</small></span><input name="eid" inputmode="numeric" pattern="[0-9]{7,8}" maxlength="8" autocomplete="off"></label>' +
+      '<label class="suite-field"><span>Position</span><input name="position" maxlength="200" placeholder="Material Handler"></label>' +
+      '<label class="suite-field"><span>Shift</span><select name="shift"><option value="">Not decided</option>' +
+      ['1st', '2nd', '3rd', 'Weekend'].map(function (x) { return '<option>' + x + '</option>'; }).join('') + '</select></label>' +
+      '<label class="suite-field full"><span>Note for the branch</span><textarea name="notes" maxlength="1500" rows="3"></textarea></label>' +
+      '<p class="warn-text full" data-pipe-error role="alert"></p>' +
+      '<div class="suite-modal-actions"><button type="button" class="suite-btn" data-close>Cancel</button>' +
+      '<button class="suite-btn primary">Add candidate</button></div></form></div></div>');
+    activateDialog('[name="site"]');
+  }
+  function pipelineBranchOptions(site) {
+    return (site ? site.branches : []).map(function (b) {
+      return '<option value="' + esc(b.branchId) + '">' + esc(b.branchName + (b.unitName ? ' · ' + b.unitName : '')) + '</option>';
+    }).join('');
+  }
+  function submitPipelineAdd(form) {
+    if (!guard('edit', 'add a candidate')) return;
+    var d = state.pipeline.data;
+    var sites = d ? BranchSuiteCore.sitesOf(d.bridges, state.market) : [];
+    var out = BranchSuiteCore.readAddForm(Object.fromEntries(new FormData(form)), sites);
+    var errBox = form.querySelector('[data-pipe-error]');
+    if (!out.ok) { errBox.textContent = out.error; return; }
+    var button = form.querySelector('button.primary');
+    button.disabled = true;
+    button.textContent = 'Adding…';
+    errBox.textContent = '';
+    SuiteData.addPipelineCandidate(out.value).then(function (r) {
+      closeDialog();
+      state.pipeline.flash = out.value.firstName + ' ' + out.value.lastName + ' is in ' + (r.branchName || 'the branch') +
+        '’s Pipeline for site ' + (r.site || '') + '.';
+      state.shell.announcement = state.pipeline.flash;
+      return loadPipelineData();
+    }).catch(function (err) {
+      button.disabled = false;
+      button.textContent = 'Add candidate';
+      errBox.textContent = err.message || 'That did not go through. Try again.';
+    });
+  }
   function staffingTabs() {
-    return pageTabs('Staffing sections', [['requisitions', 'Beeline requests'], ['meeting', 'Meeting prep']],
+    return pageTabs('Staffing sections', [['requisitions', 'Beeline requests'], ['pipeline', 'Pipeline'], ['meeting', 'Meeting prep']],
       state.view, 'data-nav');
   }
   var VIEWS = {
@@ -6749,6 +6977,7 @@
     timeoff: timeoff, payroll: payrollView,
     requisitions: function () { return staffingTabs() + requisitions(); },
     meeting: function () { return staffingTabs() + meetingView(); },
+    pipeline: function () { return staffingTabs() + pipelineView(); },
     reconciliation: reconciliation, settings: settingsView, tasks: tasksView
   };
   function enhanceRenderedUi() {
@@ -7351,6 +7580,8 @@
       if (state.meeting.range !== 'pick') { loadMeeting(); render(); } else render();
       return;
     }
+    if (e.target.closest('[data-pipe-refresh]')) { state.pipeline.flash = ''; loadPipelineData(); render(); return; }
+    if (e.target.closest('[data-pipe-add]')) { if (guard('edit', 'add a candidate')) pipelineAddModal(); return; }
     if (e.target.closest('[data-meeting-refresh]')) { state.meeting.copied = ''; loadMeeting(); render(); return; }
     var mdl = e.target.closest('[data-meeting-download]');
     if (mdl) { downloadPlxUpload(mdl.dataset.meetingDownload); return; }
@@ -8234,6 +8465,9 @@
     if (e.target.id === 'req-health') { state.reqHealth = e.target.value; render(); return; }
     if (e.target.id === 'req-site') { state.reqSite = e.target.value; render(); return; }
     if (e.target.id === 'req-when') { state.reqWhen = e.target.value; render(); return; }
+    if (e.target.id === 'pipe-site') { state.pipeline.site = e.target.value; render(); return; }
+    if (e.target.id === 'pipe-stage') { state.pipeline.stage = e.target.value; render(); return; }
+    if (e.target.id === 'pipe-branch') { state.pipeline.branch = e.target.value; render(); return; }
     if (e.target.id === 'task-kind') { state.tasks.kind = e.target.value; render(); }
     if (e.target.id === 'task-status') { state.tasks.status = e.target.value; render(); }
     if (e.target.id === 'task-urgency') { state.tasks.urgency = e.target.value; render(); }
@@ -8347,6 +8581,13 @@
     }
     if (e.target.classList.contains('suite-modal-backdrop')) closeDialog();
   });
+  document.addEventListener('change', function (e) {
+    if (e.target.id !== 'pipe-add-site') return;
+    var d = state.pipeline.data;
+    var site = (d ? BranchSuiteCore.sitesOf(d.bridges, state.market) : []).filter(function (s) { return s.site === e.target.value; })[0];
+    var branch = document.getElementById('pipe-add-branch');
+    if (branch) branch.innerHTML = pipelineBranchOptions(site);
+  });
   document.addEventListener('submit', function (e) {
     var authForm = e.target.closest('[data-signin]');
     if (authForm) {
@@ -8374,6 +8615,8 @@
       }
       return;
     }
+    var pipeForm = e.target.closest('[data-pipe-form]');
+    if (pipeForm) { e.preventDefault(); submitPipelineAdd(pipeForm); return; }
     var phoneForm = e.target.closest('[data-phone-form]');
     if (phoneForm) {
       e.preventDefault();

@@ -866,6 +866,27 @@
      Watched on SharePoint by a flow that fires when the file changes, so unlike
      the PLX workbook nobody has to remember to upload it. This reports what that
      flow last did. */
+  /* The BranchSuite Pipeline: the candidates the branches are working for
+     GEODIS, read from BranchSuite through the function on every load (nothing
+     is cached server-side, so it is never a day behind the branches). A failure
+     carries the server's own sentence -- "not connected yet" is a setup step,
+     not an outage, and the page says which. */
+  function loadPipeline() {
+    return authedFetch(API + '?pipeline=1', { cache: 'no-store' }).then(function (res) {
+      if (res.status === 401 || res.status === 403) return checked(res);
+      return res.json().catch(function () { return {}; }).then(function (d) {
+        if (!res.ok || !d || d.ok === false) {
+          var err = new Error((d && d.error) || ('BranchSuite could not be reached (HTTP ' + res.status + ').'));
+          err.status = res.status;
+          err.notConfigured = !!(d && d.notConfigured);
+          throw err;
+        }
+        return d;
+      });
+    });
+  }
+  function addPipelineCandidate(body) { return post('pipeline=1', body); }
+
   function loadIlPtoSync() {
     return getJsonSource('ilPtoSync', API + '?ilPto=1', function (d) { return d.sync || {}; });
   }
@@ -989,6 +1010,8 @@
     loadCoverageDates: loadCoverageDates,
     loadAdmin: loadAdmin,
     loadPlxSync: loadPlxSync,
+    loadPipeline: loadPipeline,
+    addPipelineCandidate: addPipelineCandidate,
     loadReqSync: loadReqSync,
     loadIlPtoSync: loadIlPtoSync,
     uploadPlx: uploadPlx,

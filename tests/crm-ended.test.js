@@ -203,8 +203,8 @@ console.log('— through the endpoint —');
   };
   const quiet = Object.assign({}, console, { warn() {}, log() {}, error() {} });
   const exp = {};
-  new Function('bucket', 'NOTES_ORIGIN', 'SYNC_KEY', 'XLSX', 'Core', 'Buffer', 'console', 'onRequest', 'exports',
-    consts + '\n' + helpers + '\n' + main)(bucket, 'https://geodis.ebtools.pro', { value: () => KEY }, XLSX, Core, Buffer, quiet,
+  new Function('bucket', 'NOTES_ORIGIN', 'SYNC_KEY', 'GEODIS_BRIDGE_KEY', 'XLSX', 'Core', 'Buffer', 'console', 'onRequest', 'exports',
+    consts + '\n' + helpers + '\n' + main)(bucket, 'https://geodis.ebtools.pro', { value: () => KEY }, { value: () => '' }, XLSX, Core, Buffer, quiet,
     (opts, fn) => fn, exp);
   const book = aoa => {
     const wb = XLSX.utils.book_new();

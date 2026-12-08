@@ -13,7 +13,7 @@
 
   var VIEWS = [
     'overview', 'tasks', 'meeting', 'associates', 'profile', 'coverage', 'attendance',
-    'timeoff', 'payroll', 'requisitions', 'reconciliation', 'data', 'settings'
+    'timeoff', 'payroll', 'requisitions', 'pipeline', 'reconciliation', 'data', 'settings'
   ];
 
   /* Tabs are route-specific.  A valid Settings tab must not accidentally become

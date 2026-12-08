@@ -81,6 +81,52 @@ const BEE = [
   t('an export with no Kronos column indexes nothing', P.kronosIndex([['Assignment ID'], ['1']], Core.regionOf).size === 0);
 }
 
+/* 2026-12-07: the report Beeline actually sends has no User Name and no
+   Submitted Date. The first live run was refused for want of "User Name". */
+console.log('— the report as Beeline sends it, with no User Name —');
+const HEAD6 = ['First Name', 'Last Name', 'Date', 'Date', 'Units', 'Location Name'];
+const ts6 = (first, last, start, week, units, loc) => [first, last, start, week, String(units), loc];
+{
+  const out = P.parseTimesheets([HEAD6,
+    ts6('Ava', 'Reed', '9/14/2026', '11/29/2026', 38.5, ROMEO),
+    ts6('Aaron K ', ' Evans', '9/21/2026', '11/29/2026', 0, ROMEO),
+    ts6('Ben', 'Ortiz', '7/15/2026', '11/29/2026', 20, ROMEO),
+    ts6('Ben', 'Ortiz', '11/25/2026', '11/29/2026', 12.25, PINNACLE),
+    ts6('', '', '9/1/2026', '11/29/2026', 4, ROMEO)]);
+  t('is read', out.rows.length === 4 && out.weeks.join() === '2026-11-29');
+  t('with a warning for the row with no name', out.warnings.length === 1 && /no name/.test(out.warnings[0]));
+  const ava = out.rows.find(r => r.name === 'Ava Reed');
+  t('a row is keyed by name, start and building', ava.key === 'n:reed|ava|2026-09-14|1517' && ava.kronosId === '');
+  t('the name is still tidied', out.rows.some(r => r.name === 'Aaron K Evans' && r.nameKey === 'evans|aaronk'));
+  t('two assignments in a week stay two rows', out.rows.filter(r => r.name === 'Ben Ortiz').length === 2);
+  t('nothing claims to have been submitted', out.rows.every(r => r.submittedAt === ''));
+
+  // From 2026-12-08 Submitted Date is added as the last column.
+  const out7 = P.parseTimesheets([HEAD6.concat(['Submitted Date']),
+    ts6('Ava', 'Reed', '9/14/2026', '11/29/2026', 38.5, ROMEO).concat(['12/1/2026 7:49:00 PM']),
+    ts6('Ava', 'Reed', '9/14/2026', '12/6/2026', 40, ROMEO).concat(['12/8/2026 19:05']),
+    ts6('Cara', 'Diaz', '11/30/2026', '12/6/2026', 8, CARLISLE).concat([''])]);
+  const by7 = w => out7.rows.find(r => r.name === 'Ava Reed' && r.weekEnding === w);
+  t('with Submitted Date last, the week ending is still the Sunday column',
+    out7.weeks.join() === '2026-11-29,2026-12-06' && by7('2026-11-29').start === '2026-09-14');
+  t('and the submitted time is read', by7('2026-11-29').submittedAt === '2026-12-01T19:49' &&
+    by7('2026-12-06').submittedAt === '2026-12-08T19:05');
+  t('a row not yet submitted has none', out7.rows.find(r => r.name === 'Cara Diaz').submittedAt === '');
+  t('and the key is the same as without it', by7('2026-11-29').key === 'n:reed|ava|2026-09-14|1517');
+
+  const idx = P.kronosIndex(BEE, Core.regionOf);
+  t('ids are still counted on their own', idx.size === 3 && idx.byName.size === 3);
+  t('a badge is reached by name and start date', P.resolveKronos(idx, ava).badge === '215005');
+  const bens = out.rows.filter(r => r.name === 'Ben Ortiz').map(r => P.resolveKronos(idx, r).badge).sort();
+  t('each of two assignments to its own badge', bens.join() === '217100,217261');
+  t('by name and building when the start differs',
+    P.resolveKronos(idx, { nameKey: 'reed|ava', start: '2026-10-01', building: '1517' }).badge === '215005');
+  t('but a name alone is nobody', P.resolveKronos(idx, { nameKey: 'reed|ava', start: '2026-10-01', building: '9999' }) === null);
+  t('nor is a name Beeline does not have', P.resolveKronos(idx, { nameKey: 'nobody|x', start: '2026-09-14' }) === null);
+  t('an export with only names still indexes them',
+    P.kronosIndex([['Assignment ID', 'Contractor Name'], ['5', 'Reed, Ava']], Core.regionOf).byName.get('reed|ava')[0].badge === '5');
+}
+
 console.log('— which weeks are watched —');
 {
   const W = '2026-11-29';   // a Sunday
@@ -280,6 +326,25 @@ console.log('— through the endpoint, day by day —');
   r = await post(report(38.5, 40, 8), '2026-12-03T13:00:00Z');
   t('another feed\'s pull is not compared against', r.body.changes === 0 &&
     r.body.weeks.find(w => w.weekEnding === '2026-11-29').baseline === true);
+
+  // The report as Beeline sends it: no User Name, no Submitted Date.
+  files = { 'raw/beeline-latest.xlsx': beeBook() };
+  const report6 = (ava, ben) => [HEAD6,
+    ts6('Ava', 'Reed', '9/14/2026', '11/29/2026', ava, ROMEO),
+    ts6('Ben', 'Ortiz', '7/15/2026', '11/29/2026', ben, ROMEO),
+    ts6('Dan', 'Newhire', '12/9/2026', '12/13/2026', 0, ROMEO)];
+  r = await post(report6(38.5, 40), '2026-12-02T13:00:00Z');
+  t('the six-column report is accepted', r.code === 200 && r.body.rows === 3);
+  t('its rows reach badges by name and start', period('2026-11-29').snapshots[0].rows.find(x => x.name === 'Ava Reed').badge === '215005' &&
+    period('2026-11-29').snapshots[0].rows.find(x => x.name === 'Ben Ortiz').badge === '217100');
+  t('somebody not in the export yet is kept, without a badge', r.body.unmatched === 1 &&
+    period('2026-12-13').snapshots[0].rows[0].badge === '');
+  t('the matching key is not stored', !('nameKey' in period('2026-11-29').snapshots[0].rows[0]));
+  r = await post(report6(42.5, 40), '2026-12-03T13:00:00Z');
+  const ch6 = period('2026-11-29').changes;
+  t('a change after close is caught the same way', r.body.changes === 1 && ch6.length === 1 &&
+    ch6[0].badge === '215005' && ch6[0].from === 38.5 && ch6[0].to === 42.5 && ch6[0].kind === 'changed');
+  t('and has no "in Beeline" day to claim', !ch6[0].submittedAt);
 
   r = mkRes();
   await handleTimesheets({ method: 'POST', query: { timesheets: '1' }, body: { fileBase64: book(report(1, 1, 1)) }, get: () => '' }, r);

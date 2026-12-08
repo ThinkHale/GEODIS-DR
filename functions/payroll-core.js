@@ -273,7 +273,17 @@
      the row was sent to Beeline, which makes it the day a change landed.
 
      The two Date columns share a header, so the week ending is told apart by
-     what it holds: the one whose dates are Sundays. */
+     what it holds: the one whose dates are Sundays.
+
+     As Beeline actually sends it (from 2026-12-07), the report is shorter:
+
+       First Name | Last Name | Date | Date | Units | Location Name
+
+     No User Name. A row is then keyed by name, start date and building -- one
+     assignment -- and reaches a badge by the same three in the assignment
+     export. Submitted Date was added back as the last column from 2026-12-08;
+     the 12-07 report had none, so its changes carry no "in Beeline" day. The
+     key does not depend on it, so pulls with and without it compare cleanly. */
   function headerIs(h, re) { return re.test(String(h == null ? '' : h).trim()); }
   function parseDateTime(v) {
     var s = String(v == null ? '' : v).trim();
@@ -294,10 +304,12 @@
     for (var i = 0; i < Math.min(aoa.length, 15) && headerRow === -1; i++) {
       var row = aoa[i] || [];
       if (row.some(function (h) { return headerIs(h, /^units$|^hours$|^total\s*hours$/i); }) &&
-          row.some(function (h) { return headerIs(h, /user\s*name|kronos/i); })) headerRow = i;
+          (row.some(function (h) { return headerIs(h, /user\s*name|kronos/i); }) ||
+           (row.some(function (h) { return headerIs(h, /^first\s*name$/i); }) &&
+            row.some(function (h) { return headerIs(h, /^last\s*name$/i); })))) headerRow = i;
     }
     if (headerRow === -1) {
-      return { rows: [], weeks: [], warnings: ['No header row with "Units" and "User Name" was found, so this is not the timesheet report.'] };
+      return { rows: [], weeks: [], warnings: ['No header row with "Units" and either "User Name" or "First Name" and "Last Name" was found, so this is not the timesheet report.'] };
     }
     var head = aoa[headerRow];
     var col = function (re) { for (var c = 0; c < head.length; c++) if (headerIs(head[c], re)) return c; return -1; };
@@ -327,7 +339,16 @@
 
     var groups = new Map(), skipped = 0;
     body.forEach(function (r) {
-      var user = String(r[C.user] == null ? '' : r[C.user]).trim();
+      var cell = function (c) { return c >= 0 && r[c] != null ? String(r[c]) : ''; };
+      var user = C.user >= 0 ? cell(C.user).trim() : '';
+      var nameKey = '';
+      if (C.user === -1) {
+        /* The report as Beeline sends it now has no User Name. What is left
+           that names an assignment is the person, the day it started and the
+           building, so that is the key -- and what reaches a badge. */
+        nameKey = nameKeyOf(cell(C.last), cell(C.first));
+        if (nameKey) user = 'n:' + nameKey + '|' + parseDate(cell(C.start)) + '|' + buildingOfLocation(cell(C.location));
+      }
       var week = parseDate(r[C.weekEnd]);
       if (!user || !week) { skipped++; return; }
       var hours = Number(String(r[C.units] == null ? '' : r[C.units]).replace(/,/g, ''));
@@ -339,7 +360,7 @@
       var location = C.location >= 0 ? String(r[C.location] == null ? '' : r[C.location]).trim() : '';
       var submittedAt = C.submitted >= 0 ? parseDateTime(r[C.submitted]) : '';
       if (!g) {
-        g = { key: user, kronosId: user, name: name, hours: 0, weekEnding: week,
+        g = { key: user, kronosId: nameKey ? '' : user, nameKey: nameKey, name: name, hours: 0, weekEnding: week,
           start: C.start >= 0 ? parseDate(r[C.start]) : '', submittedAt: '', location: '', lines: 0, byLoc: {} };
         groups.set(k, g);
       }
@@ -354,12 +375,21 @@
       // add up, and the site is the one the most hours were worked at.
       var loc = '', most = -1;
       Object.keys(g.byLoc).forEach(function (l) { if (g.byLoc[l] > most) { most = g.byLoc[l]; loc = l; } });
-      rows.push({ key: g.key, kronosId: g.kronosId, name: g.name, hours: round2(g.hours), weekEnding: g.weekEnding,
+      rows.push({ key: g.key, kronosId: g.kronosId, nameKey: g.nameKey, name: g.name, hours: round2(g.hours), weekEnding: g.weekEnding,
         start: g.start, submittedAt: g.submittedAt, location: loc, building: buildingOfLocation(loc), lines: g.lines });
     });
-    if (skipped) warnings.push(skipped + ' row(s) had no user name or week ending and were left out.');
+    if (skipped) warnings.push(skipped + ' row(s) had no user name (or no name at all) or no week ending and were left out.');
     var weeks = Array.from(new Set(rows.map(function (r) { return r.weekEnding; }))).sort();
     return { rows: rows, weeks: weeks, warnings: warnings };
+  }
+  /* One spelling of a name for matching: "Aaron K " / " Evans" and
+     "Evans, Aaron K" both become "evans|aaronk". */
+  function nameKeyOf(last, first) {
+    var n = function (s) {
+      return String(s == null ? '' : s).toLowerCase().normalize('NFKD').replace(/[^a-z]/g, '');
+    };
+    var l = n(last), f = n(first);
+    return l ? l + '|' + f : '';
   }
   // "1517 - 790 Taylor Road,,Romeoville,IL,US" -> "1517"
   function buildingOfLocation(loc) {
@@ -379,6 +409,9 @@
       if ((aoa[i] || []).some(function (h) { return headerIs(h, /^assignment\s*id$/i); })) headerRow = i;
     }
     var index = new Map();
+    /* The same assignments by "Last, First" too, for a report that carries no
+       Kronos id. Kept beside the id index so its size still counts ids. */
+    index.byName = new Map();
     if (headerRow === -1) return index;
     var head = aoa[headerRow];
     var col = function (re) { for (var c = 0; c < head.length; c++) if (headerIs(head[c], re)) return c; return -1; };
@@ -386,26 +419,41 @@
     var C = { kronos: kText >= 0 ? kText : kAny, badge: col(/^assignment\s*id$/i), status: col(/assignment\s*status/i),
       pc: col(/profit\s*cent/i), bldg: col(/bldg|building/i), start: col(/current\s*start|start\s*date/i),
       name: col(/contractor\s*name/i) };
-    if (C.kronos === -1 || C.badge === -1) return index;
+    if (C.badge === -1 || (C.kronos === -1 && C.name === -1)) return index;
     aoa.slice(headerRow + 1).forEach(function (r) {
       if (!r) return;
-      var k = String(r[C.kronos] == null ? '' : r[C.kronos]).trim().toLowerCase();
+      var k = C.kronos >= 0 ? String(r[C.kronos] == null ? '' : r[C.kronos]).trim().toLowerCase() : '';
       var badge = String(r[C.badge] == null ? '' : r[C.badge]).trim().replace(/\.0+$/, '');
-      if (!k || !badge) return;
-      var list = index.get(k) || [];
-      list.push({ badge: badge, status: C.status >= 0 ? String(r[C.status] || '').trim() : '',
+      if (!badge) return;
+      var a = { badge: badge, status: C.status >= 0 ? String(r[C.status] || '').trim() : '',
         market: C.pc >= 0 && regionOf ? regionOf(r[C.pc]) || '' : '',
         building: C.bldg >= 0 ? String(r[C.bldg] == null ? '' : r[C.bldg]).trim().replace(/\.0+$/, '') : '',
-        start: C.start >= 0 ? parseDate(r[C.start]) : '' });
-      index.set(k, list);
+        start: C.start >= 0 ? parseDate(r[C.start]) : '' };
+      if (k) index.set(k, (index.get(k) || []).concat([a]));
+      if (C.name >= 0) {
+        var parts = String(r[C.name] == null ? '' : r[C.name]).split(',');
+        var nk = nameKeyOf(parts[0], parts.slice(1).join(' '));
+        if (nk) index.byName.set(nk, (index.byName.get(nk) || []).concat([a]));
+      }
     });
     return index;
   }
+  /* A row with a Kronos id is found by it. One without -- the report as Beeline
+     sends it now -- is found by name, and only taken when the start date or
+     the building agrees too: a name alone is not enough across the program. */
   function resolveKronos(index, row) {
-    var list = index && index.get(String(row.kronosId || row.key || '').toLowerCase());
+    if (!index) return null;
+    var id = String(row.kronosId || (row.nameKey ? '' : row.key) || '').toLowerCase();
+    var list = id ? index.get(id) : null;
+    if ((!list || !list.length) && row.nameKey && index.byName) {
+      list = (index.byName.get(row.nameKey) || []).filter(function (a) {
+        return (row.start && a.start === row.start) || (row.building && a.building === row.building);
+      });
+    }
     if (!list || !list.length) return null;
     var score = function (a) {
-      return (row.building && a.building === row.building ? 4 : 0) + (/^active$/i.test(a.status) ? 2 : 0);
+      return (row.start && a.start === row.start ? 8 : 0) +
+        (row.building && a.building === row.building ? 4 : 0) + (/^active$/i.test(a.status) ? 2 : 0);
     };
     return list.slice().sort(function (a, b) {
       return score(b) - score(a) || String(b.start).localeCompare(String(a.start));

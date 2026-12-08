@@ -1461,6 +1461,21 @@ async function handleReqSync(req, res) {
   const b64 = String(body.fileBase64 || body.file || '');
   if (!b64) { res.status(400).json({ ok: false, error: 'Missing fileBase64' }); return; }
   const fileName = String(body.fileName || '').slice(0, 200) || 'Beeline export';
+  /* A workbook posted as its own content rather than as base64. A .csv survives
+     that -- it is text -- which is why the reqs export kept landing while the
+     candidate export, sent as .xlsx, did not: the zip's bytes are re-encoded as
+     UTF-8 on the way, still start "PK", and the corrupted archive sent SheetJS
+     past the memory limit. The instance died, the flow got a 503 and retried,
+     and the run sat at Running. Refuse it here, with a 400 the flow will not
+     retry and a message that names the fix. */
+  if (b64.slice(0, 4) === 'PK\u0003\u0004') {
+    console.warn('Beeline requisition export ' + fileName + ' arrived as raw workbook bytes, not base64; refused.');
+    res.status(400).json({ ok: false, fileName,
+      error: 'This .xlsx arrived as raw file content, not base64, and cannot be read that way. ' +
+        'In the flow, send "fileBase64": "@{base64(items(\'Apply_to_each\')?[\'contentBytes\'])}". ' +
+        'It was not saved; the previous export is kept.' });
+    return;
+  }
   const buffer = flowAttachment(b64);
 
   /* Nothing is written until the file proves it is a requisition export. A flow
@@ -1980,7 +1995,8 @@ async function handleTimesheets(req, res) {
     return;
   }
 
-  // The report has no badge. Beeline's export has the same Kronos id beside one.
+  // The report has no badge. Beeline's export has one beside the same Kronos id,
+  // or, when the report has no User Name, beside the same name and start date.
   const warnings = parsed.warnings.slice();
   let index = new Map();
   try {
@@ -2058,7 +2074,7 @@ async function handleTimesheets(req, res) {
   await bucket.file(TIMESHEETS_RAW_PATH).save(buffer, {
     contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   });
-  if (unmatched) warnings.push(unmatched + ' person-week(s) have a Kronos id that is not in the Beeline export, so they carry no badge.');
+  if (unmatched) warnings.push(unmatched + ' person-week(s) could not be found in the Beeline export (by Kronos id, or by name with the start date or building), so they carry no badge.');
   res.status(200).json({
     ok: true, takenAt: takenAt, rows: parsed.rows.length, unmatched: unmatched,
     weeks: weeks, changes: recorded.length,

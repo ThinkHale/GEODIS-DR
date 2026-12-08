@@ -335,8 +335,10 @@ The flow is built: **Timesheets Automation - GEODIS** (made 2026-12-04, left
 turned off until the function with `?timesheets=1` is deployed).
 
 1. **Trigger:** *When a new email arrives (V3)* on the **Beeline** folder,
-   attachments included, **Subject Filter** `30 Days Timesheet Report` (the
-   email's subject is "Geodis - 30 Days Timesheet Report"). The email comes
+   attachments included, **Subject Filter** `30 Day Timesheet Report` (the
+   email's subject is "Geodis - 30 Day Timesheet Report", singular "Day", and
+   the attachment is "30 Day Timesheets.xlsx"; the filter is a substring match,
+   so "30 Days" never fires). The email comes
    from the same Beeline sender as the assignments export, so it is expected
    in the same folder; if it lands somewhere else, change the trigger's folder.
 

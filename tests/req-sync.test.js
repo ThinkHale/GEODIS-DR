@@ -328,6 +328,19 @@ const candAoa = [
     /no rows at all|every one of them is blank|empty/i.test(blankFile.body.error));
   t('a missing one is caught before that', (await pushRaw('', 'reqs.csv')).body.error === 'Missing fileBase64');
 
+  /* 2026-12-07: the candidate export came as .xlsx and the flow posted its
+     content, not base64. The zip, re-encoded as UTF-8 text, took the instance
+     past its memory limit; the flow got 503s and retried, and the run hung at
+     Running. It must be a 400 that names the fix, and nothing may be written. */
+  console.log('— an .xlsx posted as raw content —');
+  const xlsxBytes = Buffer.from(book(reqAoa), 'base64');
+  const filesBefore = JSON.stringify(files);
+  const rawXlsx = await pushRaw(xlsxBytes.toString('utf8'), 'Candidate Status per Req12-07-2026.xlsx');
+  t('is refused with a 400', rawXlsx.code === 400);
+  t('the refusal names base64() as the fix', /base64\(/.test(rawXlsx.body.error));
+  t('and nothing stored changed', JSON.stringify(files) === filesBefore);
+  t('the same workbook as base64 is still read', (await pushRaw(xlsxBytes.toString('base64'), 'reqs.xlsx')).code === 200);
+
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

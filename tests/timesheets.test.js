@@ -127,6 +127,44 @@ const ts6 = (first, last, start, week, units, loc) => [first, last, start, week,
     P.kronosIndex([['Assignment ID', 'Contractor Name'], ['5', 'Reed, Ava']], Core.regionOf).byName.get('reed|ava')[0].badge === '5');
 }
 
+console.log('— a timesheet nobody submitted —');
+{
+  /* Beeline lists an unsubmitted timesheet with no Submitted Date and a
+     placeholder in Units (50 here, as for two real Chicago associates on the
+     2026-12-11 report). It is not hours worked. */
+  const sub = '2026-12-08T19:27';
+  const stored = { weekEnding: '2026-12-06', rows: [      // the pull stored before the rule: placeholders at 50
+    { key: 'n:reed|ava|1517', badge: '1', name: 'Ava Reed', hours: 40, submittedAt: sub },
+    { key: 'n:banks|derri|1517', badge: '2', name: 'Derri Banks', hours: 50, submittedAt: '' },
+    { key: 'n:gill|erin|1517', badge: '3', name: 'Erin Gill', hours: 50, submittedAt: '' } ] };
+  const same = { weekEnding: '2026-12-06', takenAt: '2026-12-12T13:15:00Z', rows: stored.rows.map(r => Object.assign({}, r)) };
+  const d1 = P.compareHours(stored, same, { closesAt: '2026-12-10T06:00:00Z' });
+  t('the next pull reads the stored placeholders the same way: nothing moved', d1.changes.length === 0);
+  t('they are not hours on file', d1.summary.totalHours === 40 && d1.summary.people === 1 && d1.summary.unsubmitted === 2);
+
+  const later = { weekEnding: '2026-12-06', takenAt: '2026-12-13T13:15:00Z', rows: [
+    { key: 'n:reed|ava|1517', badge: '1', name: 'Ava Reed', hours: 40, submittedAt: sub },
+    { key: 'n:banks|derri|1517', badge: '2', name: 'Derri Banks', hours: 38.5, submittedAt: '2026-12-12T09:00' } ] };
+  const d2 = P.compareHours(same, later, { closesAt: '2026-12-10T06:00:00Z' });
+  const banks = d2.changes.find(c => c.badge === '2');
+  t('a placeholder that is submitted later is hours landing after close', banks && banks.from === 0 && banks.to === 38.5 &&
+    banks.delta === 38.5 && banks.afterClose === true);
+  t('a placeholder that disappears moved nothing', !d2.changes.some(c => c.badge === '3') && d2.changes.length === 1);
+
+  const added = P.compareHours(stored, { weekEnding: '2026-12-06', takenAt: '2026-12-12T13:15:00Z',
+    rows: stored.rows.concat([{ key: 'n:new|nia|1517', badge: '4', name: 'Nia New', hours: 40, submittedAt: '' }]) }, {});
+  t('a new placeholder is not an added person', added.changes.length === 0);
+
+  // The 2026-12-07 report had no Submitted Date column at all: every row counts.
+  const noColumn = P.compareHours({ weekEnding: '2026-11-29', rows: [{ key: 'k1', badge: '1', name: 'A', hours: 40 }] },
+    { weekEnding: '2026-11-29', takenAt: '2026-12-07T13:00:00Z', rows: [{ key: 'k1', badge: '1', name: 'A', hours: 44 }] }, {});
+  t('a pull with no Submitted Date column counts every row', noColumn.changes.length === 1 && noColumn.changes[0].delta === 4 &&
+    noColumn.summary.totalHours === 44 && noColumn.summary.unsubmitted === 0);
+  t('so does the register comparison', P.reconcileRegisters({
+    registers: [{ branch: '1', rows: [{ eid: 'E1', name: 'A, B', hours: 40 }] }],
+    beeRows: [{ badge: '1', name: 'B A', hours: 40, market: 'Chicago' }], eidOfBadge: () => 'E1' }).lines[0].kind === 'match');
+}
+
 console.log('— which weeks are watched —');
 {
   const W = '2026-11-29';   // a Sunday

@@ -150,19 +150,42 @@
   function rowKey(r) {
     return String(r.badge || '').trim() + '|' + String(r.weekEnding || '').trim();
   }
+  /* A timesheet nobody has submitted is not hours worked.
+
+     The 30-day report lists it anyway, with no Submitted Date and a
+     placeholder in Units: always a round figure (40, 50, 32, 66.65), and
+     there for weeks that have not ended yet. On the 2026-12-11 report, 739
+     rows were like that. Counting them put people who never worked a week
+     on Payroll as having Beeline hours.
+
+     A blank Submitted Date only means "not submitted" in a pull that carries
+     the column at all: the 2026-12-07 report had none, so in a pull where no
+     row has one, every row counts as it always did. One rule, applied to
+     both sides of every comparison, so the pulls stored before it read the
+     same way as those after it, and the change in rule is not itself read as
+     hours moving. */
+  function hasSubmittedDates(rows) {
+    return (rows || []).some(function (r) { return r && String(r.submittedAt == null ? '' : r.submittedAt).trim() !== ''; });
+  }
+  function isUnsubmitted(r, pullHasDates) {
+    return !!pullHasDates && !!r && String(r.submittedAt == null ? '' : r.submittedAt).trim() === '';
+  }
   function normalizeHours(rows, weekEnding) {
     var out = new Map();
+    var has = hasSubmittedDates(rows);
     (rows || []).forEach(function (r) {
       if (!r) return;
       var badge = String(r.badge == null ? '' : r.badge).trim();
       var key = String(r.key == null ? '' : r.key).trim() || badge;
       if (!key) return;
       var hours = Number(r.hours);
+      var unsubmitted = isUnsubmitted(r, has);
       out.set(key, {
         key: key,
         badge: badge,
         name: String(r.name == null ? '' : r.name).trim(),
-        hours: isFinite(hours) ? hours : 0,
+        hours: unsubmitted || !isFinite(hours) ? 0 : hours,
+        unsubmitted: unsubmitted,
         location: String(r.location == null ? '' : r.location).trim(),
         status: String(r.status == null ? '' : r.status).trim(),
         market: String(r.market == null ? '' : r.market).trim(),
@@ -194,6 +217,9 @@
         // Nothing to compare against on the very first pull -- that is a baseline,
         // not a change, or every person would read as newly added.
         if (!prev || !prev.rows) return;
+        // A row that arrives with no hours (unsubmitted, or submitted as 0)
+        // moved nothing.
+        if (round2(row.hours) === 0) return;
         changes.push(change('added', row, 0, row.hours, takenAt, afterClose));
         return;
       }
@@ -202,7 +228,8 @@
       }
     });
     before.forEach(function (row, key) {
-      if (!after.has(key)) changes.push(change('removed', row, row.hours, 0, takenAt, afterClose));
+      if (after.has(key) || round2(row.hours) === 0) return;
+      changes.push(change('removed', row, row.hours, 0, takenAt, afterClose));
     });
 
     changes.sort(function (a, b) {
@@ -250,11 +277,13 @@
       else changed++;
       net += c.delta;
     });
-    var total = 0;
-    after.forEach(function (r) { total += r.hours; });
+    var total = 0, people = 0, prior = 0, unsubmitted = 0;
+    after.forEach(function (r) { total += r.hours; if (r.unsubmitted) unsubmitted++; else people++; });
+    before.forEach(function (r) { if (!r.unsubmitted) prior++; });
     return {
-      people: after.size,
-      priorPeople: before.size,
+      people: people,
+      priorPeople: prior,
+      unsubmitted: unsubmitted,
       totalHours: round2(total),
       added: added, removed: removed, changed: changed,
       net: round2(net),
@@ -711,9 +740,10 @@
        Beeline hours; a paid person whose only row is one is "paid, not in
        Beeline", which is what it is. */
     var bee = new Map(), beeByName = new Map(), unsubmitted = 0;
+    var beeHasDates = hasSubmittedDates(input.beeRows);
     (input.beeRows || []).forEach(function (r) {
       if (!r) return;
-      if (!String(r.submittedAt || '').trim()) { unsubmitted++; return; }
+      if (isUnsubmitted(r, beeHasDates)) { unsubmitted++; return; }
       var eid = r.badge ? String(eidOfBadge(r.badge) || '') : '';
       var k = eid ? 'e:' + eid : 'b:' + (r.badge || r.key || r.name);
       var b = bee.get(k);
@@ -856,6 +886,8 @@
     weekEndingOf: weekEndingOf,
     toDiscrepancy: toDiscrepancy,
     normalizeHours: normalizeHours,
+    hasSubmittedDates: hasSubmittedDates,
+    isUnsubmitted: isUnsubmitted,
     compareHours: compareHours,
     rowKey: rowKey,
     changeKey: changeKey,

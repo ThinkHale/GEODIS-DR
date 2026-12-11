@@ -313,6 +313,13 @@ hours. It has one row per person, week and assignment:
 - **Submitted Date** is the last time the row was sent to Beeline, so on a
   changed row it is the day the change landed. It is shown as the report writes
   it; the time zone is Beeline's.
+- A row with **no Submitted Date** is a timesheet nobody has submitted. Its
+  Units are a placeholder (40, 50, 32, 66.65), not hours worked, and it is
+  listed even for weeks that have not ended. Such a row counts as **0 hours**
+  everywhere: Hours on file, the changes, and Paid vs Beeline. When it is
+  submitted later, that is recorded as hours landing (0 to the real figure).
+  The 2026-12-07 report had no Submitted Date column at all, so in a pull
+  where no row has one, every row counts as before.
 
 ### What is watched
 

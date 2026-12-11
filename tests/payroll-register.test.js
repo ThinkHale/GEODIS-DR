@@ -88,7 +88,8 @@ console.log('— paid vs Beeline —');
     { badge: 'B10', name: 'Jon Fry', hours: 30, market: 'Indy', submittedAt: '2026-12-07T06:00' }       // not this branch's market
   ];
   const eids = { B1: 'E1', B2: 'E2', B3: 'E3', B3b: 'E3', B4: 'E4', B8: 'E8', B9: 'E9', B10: 'E10' };
-  const crm = { E1: 1, E2: 1, E3: 1, E4: 1, E5: { badge: 'B5', name: 'Eve Wu', market: 'Chicago' }, E8: 1, E9: 1, E10: 1 };
+  const crm = { E1: 1, E2: 1, E3: 1, E4: 1, E5: { badge: 'B5', name: 'Eve Wu', market: 'Chicago' }, E7: { badge: 'B7old', name: 'Gil Navarro' },
+    E8: 1, E9: 1, E10: 1 };
   const out = P.reconcileRegisters({
     registers: [reg], beeRows: bee,
     eidOfBadge: b => eids[b] || '',
@@ -177,11 +178,46 @@ console.log('— paid vs Beeline —');
       { badge: 'P1', name: 'Aaron Martinez', hours: 66.79, market: 'Texas', submittedAt: sub },
       { badge: 'C7', name: 'Gil Navarro', hours: 36, market: 'Chicago', submittedAt: sub } ],
     eidOfBadge: b => ({ B1: 'E1', B2: 'E2', B3: 'E3' })[b] || '',
-    personOfEid: e => (/^E/.test(e) ? { badge: '', name: '' } : null)
+    personOfEid: e => (/^E|^X2$/.test(e) ? { badge: '', name: '' } : null)
   });
   t('a namesake in another market is not matched', !out.lines.some(l => l.badge === 'P1'));
   t('the one paid there is another client\'s, not a GEODIS difference', out.summary.otherClients === 1);
   t('a namesake in the register\'s own market still is', out.lines.some(l => l.badge === 'C7' && l.via === 'name' && l.kind === 'match'));
+}
+{
+  /* Names are only matched between people whose identity is open, checked
+     against the GEODIS CRM. Maria Aguirre Aguirre (week ending 2026-12-06) has
+     an EID of her own that was on no register and 0 hours; she was matched to
+     a paid "AGUIRRE, MARIA" who has never worked at GEODIS. */
+  const sub = '2026-12-08T19:27';
+  const reg = { branch: '20062', ranAt: '2026-12-09T17:20', rows: [
+    { eid: 'E1', name: 'REED, AVA', hours: 40 }, { eid: 'E2', name: 'ORTIZ, BEN', hours: 40 },
+    { eid: 'E3', name: 'KIM, CARA', hours: 40 },
+    { eid: 'Z1', name: 'AGUIRRE, MARIA', hours: 39.58 },        // another client's, never GEODIS
+    { eid: 'Z2', name: 'CAMPOS, GUSTAVO', hours: 36.5 },        // another client's, never GEODIS
+    { eid: 'E4', name: 'LOPEZ, DAN', hours: 40 },               // GEODIS, but already in Beeline as himself
+    { eid: 'E5', name: 'WU, EVE', hours: 40 } ] };              // GEODIS, CRM badge not in Beeline: open
+  const out = P.reconcileRegisters({
+    registers: [reg],
+    beeRows: [
+      { badge: 'B1', name: 'Ava Reed', hours: 40, market: 'Chicago', submittedAt: sub },
+      { badge: 'B2', name: 'Ben Ortiz', hours: 40, market: 'Chicago', submittedAt: sub },
+      { badge: 'B3', name: 'Cara Kim', hours: 40, market: 'Chicago', submittedAt: sub },
+      { badge: 'M1', name: 'Maria Aguirre Aguirre', hours: 0, market: 'Chicago', submittedAt: sub },  // has her own EID
+      { badge: 'G1', name: 'Gustavo Campos', hours: 0, market: 'Chicago', submittedAt: sub },        // no EID in the CRM
+      { badge: 'D1', name: 'Dan Lopez', hours: 40, market: 'Chicago', submittedAt: sub },            // his own badge
+      { badge: 'D2', name: 'Dan Lopez', hours: 12, market: 'Chicago', submittedAt: sub },            // a namesake, no EID
+      { badge: 'W9', name: 'Eve Wu', hours: 40, market: 'Chicago', submittedAt: sub } ],             // no EID in the CRM
+    eidOfBadge: b => ({ B1: 'E1', B2: 'E2', B3: 'E3', M1: 'E77', D1: 'E4' })[b] || '',
+    personOfEid: e => ({ E1: {}, E2: {}, E3: {}, E77: { badge: 'M1' }, E4: { badge: 'D1' }, E5: { badge: 'W1', name: 'Eve Wu' } })[e] || null
+  });
+  const of = b => out.lines.filter(l => l.badge === b)[0];
+  t('a Beeline person with an EID of their own is not matched by name', !of('M1'));
+  t('a paid EID outside the GEODIS CRM is not matched by name', !out.lines.some(l => l.eid === 'Z1' || l.eid === 'Z2'));
+  t('so both are counted as other clients\'', out.summary.otherClients === 2);
+  t('a GEODIS associate already in Beeline is not matched to a namesake', of('D1').kind === 'match' &&
+    of('D2').kind === 'notPaid' && !of('D2').via);
+  t('an open identity on both sides still matches by name', of('W9') && of('W9').via === 'name' && of('W9').eid === 'E5');
 }
 
 console.log('— through the endpoint —');

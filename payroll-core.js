@@ -743,14 +743,31 @@
        the week ending 2026-12-06, five Chicago-paid people (an Aaron Martinez,
        a Jason Smith...) were matched to namesakes in Phoenix, Florida and
        Pennsylvania before this rule. */
+    /* And only between two people whose identity is genuinely open, checked
+       against the GEODIS CRM (actives and ends), because many Chicago
+       associates share their names with others:
+       - the Beeline person's badge has no employee number in the CRM. One
+         that has an EID is already known; if that EID is on no register they
+         were not paid, and a namesake on the register is somebody else. (Maria
+         Aguirre Aguirre, week ending 2026-12-06: 0 hours in Beeline, matched
+         to a paid namesake who has never worked at GEODIS.)
+       - the paid EID is a GEODIS associate in the CRM. One who is not is
+         another client's associate with the same name.
+       - and that associate is not already in Beeline under a badge of their
+         own. */
+    var beeBadges = new Set();
+    bee.forEach(function (b) { if (b.badge) beeBadges.add(String(b.badge)); });
     var paidByName = new Map();
     paid.forEach(function (p) {
+      var who = personOfEid(p.eid);
+      if (!who) return;
+      if (who.badge && beeBadges.has(String(who.badge))) return;
       registerNameKeys(p.name).forEach(function (nk) { paidByName.set(nk, (paidByName.get(nk) || []).concat([p])); });
     });
     var claimed = new Set();
     bee.forEach(function (b) { if (b.eid && paid.has(b.eid)) claimed.add(b.eid); });
     bee.forEach(function (b) {
-      if (b.eid && paid.has(b.eid)) return;
+      if (b.eid) return;
       if (markets.indexOf(b.market) === -1) return;
       var nk = beelineNameKey(b.name);
       if (nk) beeByName.set(nk, (beeByName.get(nk) || []).concat([b]));

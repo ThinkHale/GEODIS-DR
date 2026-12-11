@@ -204,9 +204,11 @@ console.log('— through the endpoint, day by day —');
   const code = [
     cut('const RAW_PATH = {', 'const NOTES_ORIGIN'),
     cut('/* Power Automate represents a binary action output', '/* ---------- shared, badge-keyed stores'),
+    cut('async function readRawFile(', '/* ---------- shared, badge-keyed stores'),
     cut('async function readJsonFile(', 'async function handleCollection('),
     cut('function dateKeyOf', '/* GET  ?schedule=1'),
-    cut('/* ---------- hours submitted to Beeline ----------', '/* ---------- the live PLX workbook')
+    cut('/* ---------- hours submitted to Beeline ----------', '/* ---------- the live PLX workbook'),
+    cut('function parseToState(', 'exports.syncReport')
   ].join('\n');
   const { makeAuth, reqGet } = require('./fn-auth.js');
   const auth = makeAuth();
@@ -230,9 +232,10 @@ console.log('— through the endpoint, day by day —');
   const quiet = Object.assign({}, console, { warn() {}, log() {} });
   const built = new Function('bucket', 'NOTES_ORIGIN', 'SYNC_KEY', 'XLSX', 'Core', 'Payroll', 'MarketAccess', 'Buffer',
     'console', 'requireUser', 'Date',
-    code + '\nreturn { handleTimesheets, handlePayroll, PAYROLL_DIR, OPEN_HOUR_CHANGES_PATH, TIMESHEETS_RAW_PATH, chicagoStartOfDay };')(
+    code + '\nreturn { handleTimesheets, handlePayroll, PAYROLL_DIR, OPEN_HOUR_CHANGES_PATH, TIMESHEETS_RAW_PATH, chicagoStartOfDay, RAW_PATH, REGISTER_DIR, SNAPSHOT_PATH };')(
     bucket, 'https://geodis.ebtools.pro', { value: () => KEY }, XLSX, Core, P, MarketAccess, Buffer, quiet, auth.requireUser, FakeDate);
-  const { handleTimesheets, handlePayroll, PAYROLL_DIR, OPEN_HOUR_CHANGES_PATH, TIMESHEETS_RAW_PATH, chicagoStartOfDay } = built;
+  const { handleTimesheets, handlePayroll, PAYROLL_DIR, OPEN_HOUR_CHANGES_PATH, TIMESHEETS_RAW_PATH, chicagoStartOfDay,
+    RAW_PATH, REGISTER_DIR, SNAPSHOT_PATH } = built;
 
   const book = aoa => {
     const wb = XLSX.utils.book_new();
@@ -383,6 +386,52 @@ console.log('— through the endpoint, day by day —');
   t('a change after close is caught the same way', r.body.changes === 1 && ch6.length === 1 &&
     ch6[0].badge === '215005' && ch6[0].from === 38.5 && ch6[0].to === 42.5 && ch6[0].kind === 'changed');
   t('and has no "in Beeline" day to claim', !ch6[0].submittedAt);
+
+  console.log('— a week with payroll registers —');
+  /* Once a week's registers are in, the daily pull compares it with what was
+     paid. Somebody owed is the alert; a change to hours the register already
+     accounts for is not. */
+  {
+    const BEE4 = BEE.concat([
+      ['DFox1111', 'DFox1111', '215010', 'Fox, Dee', 'Active', '1517', 'LLC;North Central;Chicago;1517-18109', '6/1/2026'],
+      ['EGray2222', 'EGray2222', '215011', 'Gray, Eli', 'Active', '1517', 'LLC;North Central;Chicago;1517-18109', '6/1/2026']]);
+    const wb4 = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb4, XLSX.utils.aoa_to_sheet(BEE4), 'Sheet1');
+    const crm = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(crm, XLSX.utils.aoa_to_sheet([['Assignment Number', 'Employee Number', 'First Name', 'Last Name', 'Badge Number', 'Start Date'],
+      ['A-1', '9100001', 'Ava', 'Reed', '215005', '9/14/2026'], ['A-2', '9100002', 'Ben', 'Ortiz', '217100', '7/15/2026'],
+      ['A-3', '9100003', 'Dee', 'Fox', '215010', '6/1/2026'], ['A-4', '9100004', 'Eli', 'Gray', '215011', '6/1/2026']]), 'Sheet1');
+    files = { 'raw/beeline-latest.xlsx': XLSX.write(wb4, { type: 'buffer', bookType: 'xlsx' }) };
+    files[RAW_PATH.crm] = XLSX.write(crm, { type: 'buffer', bookType: 'xlsx' });
+    files[SNAPSHOT_PATH] = JSON.stringify({ records: ['215005', '217100', '215010', '215011'].map(b => ({ badge: b, market: 'Chicago' })) });
+    const four = (ava, avaAt, ben) => [HEAD,
+      ts('Ava', 'Reed', ava, '9/14/2026', '11/29/2026', avaAt, 'AReed1234', ROMEO),
+      ts('Ben', 'Ortiz', ben, '7/15/2026', '11/29/2026', '12/1/2026 7:49:00 PM', 'BOrtiz4541', ROMEO),
+      ts('Dee', 'Fox', 40, '6/1/2026', '11/29/2026', '12/1/2026 7:49:00 PM', 'DFox1111', ROMEO),
+      ts('Eli', 'Gray', 40, '6/1/2026', '11/29/2026', '12/1/2026 7:49:00 PM', 'EGray2222', ROMEO)];
+    await post(four(38.5, '12/1/2026 7:49:00 PM', 40), '2026-12-02T13:00:00Z');
+    r = await post(four(38.5, '12/1/2026 7:49:00 PM', 41), '2026-12-02T18:00:00Z');
+    t('before the register, a change is its own alert', r.body.changes === 1 && r.body.owed === 0 && open().length === 1);
+    // Payroll runs that evening and pays what Beeline had.
+    const row = (eid, name, hours) => ({ eid: eid, name: name, hours: hours, branch: '20062' });
+    files[REGISTER_DIR + '/2026-11-29/20062.json'] = JSON.stringify({ branch: '20062', weekEnding: '2026-11-29',
+      ranAt: '2026-12-02T20:00:00', rows: [row('9100001', 'REED, AVA', 38.5), row('9100002', 'ORTIZ, BEN', 41),
+        row('9100003', 'FOX, DEE', 40), row('9100004', 'GRAY, ELI', 40)] });
+    // Thursday the client adds four hours to Ava's week, after payroll ran.
+    r = await post(four(42.5, '12/3/2026 2:12:00 PM', 41), '2026-12-03T13:00:00Z');
+    t('the change is still recorded on its week', r.body.hourChanges === 1 &&
+      period('2026-11-29').changes.slice(-1)[0].badge === '215005');
+    t('but the alert is what is owed: Ava, 4 hours', r.body.owed === 1 && r.body.changes === 1 &&
+      /hours owed: 1 associate, 4 hrs/.test(r.body.notice.subject) && !/hours changed/.test(r.body.notice.subject));
+    t('the notice says why and links to Paid vs Beeline', /added to Beeline after payroll ran/.test(r.body.notice.text) &&
+      /tab=paid/.test(r.body.notice.text));
+    t('the week says it was compared', r.body.weeks.find(w => w.weekEnding === '2026-11-29').registers === 1);
+    t('hour changes the register covers leave the open list', open().length === 0);
+    const owed = JSON.parse(files['payroll/owed.json']).items;
+    t('Ava is an open owed item, marked as told', owed.length === 1 && owed[0].status === 'open' && !!owed[0].notifiedAt);
+    r = await post(four(42.5, '12/3/2026 2:12:00 PM', 41), '2026-12-04T13:00:00Z');
+    t('she is told about once', r.body.changes === 0 && r.body.owed === 0 && r.body.notice === null);
+  }
 
   r = mkRes();
   await handleTimesheets({ method: 'POST', query: { timesheets: '1' }, body: { fileBase64: book(report(1, 1, 1)) }, get: () => '' }, r);

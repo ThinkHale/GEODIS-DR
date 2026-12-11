@@ -169,7 +169,7 @@
       // Unreviewed hour changes on closed weeks, from the daily timesheet report.
       // Held here rather than in stores: they come from their own source and a
       // reload of the collections must not wipe them.
-      openChanges: [] },
+      openChanges: [], owed: [] },
     plx: { sync: null, busy: false, note: '' },   // the last PLX workbook uploaded
     // Meeting Prep: which window is compared, and the comparison the server sent.
     meeting: { range: 'last', from: '', data: null, loading: false, error: '', copied: '' },
@@ -3192,6 +3192,11 @@
      the row points at the tracker. Requests that arrived any other way (the
      PTO form, an old task) live here and are worked here. */
   function isTrackerRequest(r) { return !!r && r.source === PTO_TRACKER_SOURCE; }
+  // Either PTO spreadsheet: the IL tracker, or the Chicago workbook it replaced.
+  var LEGACY_PTO_SOURCE = 'Geodis Chicago PTO Payroll Tracker.xlsx';
+  function isSpreadsheetRequest(r) {
+    return !!r && (r.source === PTO_TRACKER_SOURCE || r.source === LEGACY_PTO_SOURCE);
+  }
 
   /* A sick call-in or a left-early report that came in through the PTO form is
      an attendance occurrence, not time off. form-intake.js files new ones
@@ -3704,7 +3709,11 @@
       // projecting it back would recreate the exact duplicate we removed.
       return r.source !== 'Legacy PTO task';
     });
-    var requests = timeOff.filter(function (r) { return !isAttendanceReport(r); });
+    /* A request that came off a PTO spreadsheet is already logged where it is
+       worked, and the next import overwrites anything done to it here. Raising
+       a task for it asked somebody to do the same job twice. Time Off still
+       lists it; only requests that live in this tool become tasks. */
+    var requests = timeOff.filter(function (r) { return !isAttendanceReport(r) && !isSpreadsheetRequest(r); });
     var reports = timeOff.filter(isAttendanceReport);
     return TasksCore.fromRecords(requests, {
       kind: 'pto', sourceKind: 'timeoff', source: 'Time Off',
@@ -3752,7 +3761,34 @@
           'Check it against what was paid, then mark it reviewed on Payroll › Beeline hours.';
       },
       statusLabelOf: function () { return 'Needs review'; }
+    })).concat(TasksCore.fromRecords(owedRecords(), {
+      /* Paid short for a week payroll has closed. Closed by a later Branch
+         Summary that pays it, or by marking it resolved. */
+      kind: 'payroll', sourceKind: 'owed', source: 'Paid vs Beeline',
+      hours: TasksCore.kindMeta('payroll').hours,
+      needsAction: function () { return true; },
+      titleOf: function (r) {
+        return 'Owed ' + r.owed + ' hrs · ' + (r.name || r.badge || r.eid || 'unknown') + ' · week ending ' + r.weekEnding +
+          ' (paid ' + r.paid + ', Beeline ' + r.beeline + ')';
+      },
+      detailOf: function (r) {
+        return PayrollCore.owedReason(r) + (r.branch ? ', branch ' + r.branch : '') + '. ' +
+          (r.note ? r.note + ' ' : '') +
+          'A later Branch Summary that pays these hours closes it; otherwise mark it resolved once it is paid.';
+      },
+      statusLabelOf: function () { return 'Owed'; }
     }));
+  }
+  /* Open owed items in the shape a derived task is built from. Their Beeline
+     submitted time is renamed for the same reason as an hour change's: the
+     clock starts when the suite found the shortfall. */
+  function owedRecords() {
+    return (state.payroll.owed || []).filter(function (it) { return it.status === 'open'; }).map(function (it) {
+      return { id: it.id, badge: it.badge || '', name: it.name || '', eid: it.eid || '', market: it.market || '',
+        location: it.location || '', branch: it.branch || '', weekEnding: it.week, kind: it.kind,
+        addedAfterPayroll: !!it.addedAfterPayroll, paid: it.paid, beeline: it.beeline, owed: it.owed,
+        note: it.note || '', status: 'Owed', createdAt: it.firstSeen || '', updatedAt: it.firstSeen || '' };
+    });
   }
   /* The open hour changes in the shape a derived task is built from. The time
      it landed in Beeline is renamed so derive() does not take it for the time
@@ -3836,7 +3872,8 @@
     ['hand', 'Raised by hand'],
     ['timeoff', 'From Time Off'],
     ['discrepancies', 'From Payroll'],
-    ['hourChanges', 'From Beeline hours']
+    ['hourChanges', 'From Beeline hours'],
+    ['owed', 'From Paid vs Beeline']
   ];
   function taskSourceOf(t) { return t.derived ? (t.sourceKind || 'derived') : 'hand'; }
 
@@ -3951,7 +3988,8 @@
     if (!id) return null;
     var list = t.sourceKind === 'timeoff' ? state.stores.timeOff
       : t.sourceKind === 'discrepancies' ? state.stores.discrepancies
-      : t.sourceKind === 'hourChanges' ? state.payroll.openChanges : null;
+      : t.sourceKind === 'hourChanges' ? state.payroll.openChanges
+      : t.sourceKind === 'owed' ? state.payroll.owed : null;
     return (list || []).filter(function (r) { return r && r.id === id; })[0] || null;
   }
   function derivedTaskStatus(t) {
@@ -3963,6 +4001,10 @@
       return '<span class="cov-status warn">Needs review</span>' +
         (mayEdit() ? ' <button type="button" class="suite-btn tiny" data-payroll-review="' + esc(rec.id) +
           '" data-review-week="' + esc(rec.weekEnding || '') + '">Mark reviewed</button>' : '') + where;
+    }
+    if (rec && t.sourceKind === 'owed') {
+      return '<span class="cov-status bad">Owed</span>' +
+        (mayEdit() ? ' <button type="button" class="suite-btn tiny" data-owed="' + esc(rec.id) + '">Mark resolved</button>' : '') + where;
     }
     return '<span class="cov-status">' + esc(t.statusLabel || t.status) + '</span>' + where;
   }
@@ -4440,13 +4482,34 @@
         ' explains differences by pay type, client and week' +
         (missing.length ? '; none for ' + esc(missing.join(', ')) : '') + '.'
       : 'No branch summary for this week yet. When the "Branch Summary" email arrives, differences it accounts for move to "Explained".';
+    var owedById = {};
+    (pr.owed || []).forEach(function (it) { owedById[it.id] = it; });
+    var openOwed = (pr.owed || []).filter(function (it) { return it.status === 'open' && recordInMarket(it); });
+    var owedWeeks = Array.from(new Set(openOwed.map(function (it) { return it.week; })));
+    var owedLine = openOwed.length
+      ? '<b>' + openOwed.length + '</b> associate' + (openOwed.length === 1 ? '' : 's') + ' owed hours, across ' +
+        owedWeeks.length + ' week' + (owedWeeks.length === 1 ? '' : 's') + ', each an open task until it is paid or marked resolved.'
+      : 'Nobody is owed hours on any week with a register.';
+    var owedCell = function (l) {
+      if (l.kind !== 'unpaid' && l.kind !== 'notPaid') return '';
+      var it = owedById[PayrollCore.owedId(pr.paidWeek, l)];
+      if (!it) return '';
+      var btn = mayEdit() ? ' <button type="button" class="suite-btn tiny" data-owed="' + esc(it.id) + '">' +
+        (it.status === 'open' ? 'Mark resolved' : 'Reopen') + '</button>' : '';
+      var label = it.status === 'open' ? 'Owed · open task'
+        : it.status === 'corrected' ? 'Corrected on WE ' + PayrollCore.shortDay(it.correctedOn)
+        : it.status === 'resolved' ? 'Resolved' + (it.closedBy ? ' by ' + it.closedBy : '')
+        : 'Cleared';
+      return '<div class="sub"><span class="cov-flag' + (it.status === 'open' ? ' bad' : '') + '">' + esc(label) + '</span>' + btn +
+        (it.note ? '<div class="sub">' + esc(it.note) + '</div>' : '') + '</div>';
+    };
 
     return picker +
       '<section class="suite-panel plx-bar"><div class="plx-info"><strong>Registers for this week</strong>' +
       '<span>' + (regLine || 'None') + '</span>' +
       '<span>' + (bee ? 'Compared with the Beeline hours pulled ' + esc(shortWhen(bee.takenAt)) +
         ', and again with each pull after it.' : 'No Beeline hours have arrived for this week yet, so nothing could be compared.') +
-      '</span><span>' + sumLine + '</span></div></section>' +
+      '</span><span>' + sumLine + '</span><span>' + owedLine + '</span></div></section>' +
       '<div class="metric-strip">' +
       metric('Beeline above paid', count('unpaid'), signed(sumOf('unpaid', function (l) { return l.diff; })) + ' hrs · ' +
         after + ' after payroll', count('unpaid') ? 'orange' : 'green') +
@@ -4481,7 +4544,7 @@
             '<td><span class="cov-status ' + (bad ? 'bad' : good ? '' : 'warn') + '">' +
             esc(PayrollCore.REGISTER_KINDS[l.kind] || l.kind) + '</span>' +
             (l.addedAfterPayroll ? '<span class="cov-flag bad">after payroll</span>' : '') +
-            (l.because ? '<div class="sub">' + esc(l.because) + '</div>' : '') + '</td>' +
+            (l.because ? '<div class="sub">' + esc(l.because) + '</div>' : '') + owedCell(l) + '</td>' +
             '<td>' + (l.kind === 'notPaid' ? '—' : esc(l.paid)) + '</td>' +
             '<td>' + (l.kind === 'notBilled' ? '—' : esc(l.beeline)) + '</td>' +
             '<td class="' + (l.diff > 0 ? 'delta-up' : l.diff < 0 ? 'delta-down' : '') + '">' + esc(signed(l.diff)) + '</td>' +
@@ -7400,6 +7463,47 @@
       return false;
     });
   }
+  /* Resolving an owed item: for one nothing automatic can close -- paid
+     off-cycle, paid by an MCR whose hours do not show, or not owed after all.
+     The note is the audit trail, so it is asked for. A closed one reopens. */
+  function owedModal(id) {
+    var it = (state.payroll.owed || []).filter(function (x) { return x.id === id; })[0];
+    if (!it) return;
+    var open = it.status === 'open';
+    document.body.insertAdjacentHTML('beforeend',
+      '<div class="suite-modal-backdrop" id="suite-modal"><div class="suite-modal">' +
+      '<div class="suite-modal-head"><h3 id="suite-modal-title">' + (open ? 'Resolve owed hours' : 'Reopen owed hours') + '</h3>' +
+      '<button type="button" class="suite-btn" data-close aria-label="Close dialog">&times;</button></div>' +
+      '<form class="suite-form" data-owed-form data-owed-id="' + esc(id) + '" data-owed-resolve="' + (open ? '1' : '0') + '">' +
+      '<p class="perf-note full"><b>' + esc(it.name || it.badge || it.eid) + '</b> · week ending ' + esc(it.week) +
+      ' · paid ' + esc(it.paid) + ', Beeline ' + esc(it.beeline) + ' · owed <b>' + esc(it.owed) + ' hrs</b>' +
+      (it.note ? '<br>' + esc(it.note) : '') + '</p>' +
+      '<p class="perf-note full">' + (open
+        ? 'Say how it was paid (the MCR, the check, the week) or why nothing is owed, so another manager can audit it.'
+        : 'Reopening puts it back on the task queue.') + '</p>' +
+      field(open ? 'How it was settled' : 'Why it is reopened', 'note', 'textarea', '') +
+      '<div class="suite-modal-actions"><button type="button" class="suite-btn" data-close>Cancel</button>' +
+      '<button class="suite-btn primary">' + (open ? 'Mark resolved' : 'Reopen') + '</button></div>' +
+      '</form></div></div>');
+    activateDialog('[name="note"]');
+  }
+  function saveOwedItem(id, resolved, note) {
+    if (!currentActor(true)) return Promise.resolve(false);
+    state.shell.announcement = resolved ? 'Resolving owed hours.' : 'Reopening owed hours.';
+    return SuiteData.saveOwed(id, resolved, note).then(function (res) {
+      var item = res && res.item;
+      if (item) {
+        state.payroll.owed = (state.payroll.owed || []).map(function (x) { return x.id === item.id ? item : x; });
+      }
+      invalidateTasks();
+      state.shell.announcement = resolved ? 'Owed hours marked resolved.' : 'Owed hours reopened.';
+      closeDialog(); render(); return true;
+    }).catch(function (err) {
+      state.shell.announcement = 'The owed hours could not be saved.';
+      alert('The owed hours could not be saved.\n\n' + err.message);
+      return false;
+    });
+  }
   /* Offers the EID as the value, because that is the number people have in
      front of them. The field still accepts a badge or a timeclock id -- see
      findByAnyId -- so nobody is forced to look up a different number to type
@@ -7939,6 +8043,8 @@
     }
     var payrollExport = e.target.closest('[data-payroll-export]');
     if (payrollExport) { exportPayrollRows(payrollExport.dataset.payrollExport); return; }
+    var owedButton = e.target.closest('[data-owed]');
+    if (owedButton) { owedModal(owedButton.dataset.owed); return; }
     var payrollReview = e.target.closest('[data-payroll-review]');
     if (payrollReview) { payrollReviewModal(payrollReview.dataset.payrollReview, payrollReview.dataset.reviewWeek || ''); return; }
     var clearPayrollReview = e.target.closest('[data-payroll-review-clear]');
@@ -8880,6 +8986,13 @@
       saveShift(shiftForm.dataset.shiftForm, new FormData(shiftForm).get('shift'));
       return;
     }
+    var owedForm = e.target.closest('[data-owed-form]');
+    if (owedForm) {
+      e.preventDefault();
+      saveOwedItem(owedForm.dataset.owedId, owedForm.dataset.owedResolve === '1',
+        String(new FormData(owedForm).get('note') || '').trim());
+      return;
+    }
     var payrollReviewForm = e.target.closest('[data-payroll-review-form]');
     if (payrollReviewForm) {
       e.preventDefault();
@@ -9119,6 +9232,12 @@
 
     syncLoads.push(SuiteData.loadOpenHourChanges().then(function (changes) {
       state.payroll.openChanges = changes || [];
+      invalidateTasks();
+      render();
+    }).catch(function () { render(); }));
+
+    syncLoads.push(SuiteData.loadOwed().then(function (items) {
+      state.payroll.owed = items || [];
       invalidateTasks();
       render();
     }).catch(function () { render(); }));

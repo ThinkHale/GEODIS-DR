@@ -950,6 +950,15 @@
       function (d) { return Array.isArray(d.changes) ? d.changes : []; });
   }
 
+  /* Associates owed hours, from Paid vs Beeline, open or closed. */
+  function loadOwed() {
+    return getJsonSource('owed', API + '?payrollRegister=1&owed=1',
+      function (d) { return Array.isArray(d.items) ? d.items : []; });
+  }
+  function saveOwed(id, resolved, note) {
+    return post('payrollRegister=1&owed=1', { id: id, resolved: resolved, note: note || '' });
+  }
+
   function loadCoverageDates() {
     return getJsonSource('coverageDates', API + '?coverage=1', function (d) { return d.dates || []; });
   }
@@ -1034,6 +1043,8 @@
     savePayrollClose: savePayrollClose,
     savePayrollReview: savePayrollReview,
     loadOpenHourChanges: loadOpenHourChanges,
+    loadOwed: loadOwed,
+    saveOwed: saveOwed,
     saveCheck: saveCheck,
     saveDocumentation: saveDocumentation
   };

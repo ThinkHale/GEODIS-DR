@@ -84,6 +84,15 @@ const registerWeek = {
     { kind: 'overpaid', name: 'Nia Ford', badge: '300501', eid: '9000501', paid: 44, beeline: 36, diff: -8, branch: '30080', market: 'Granite City', via: 'eid' }
   ]
 };
+/* What Paid vs Beeline has found owed: Cara is open; Ida was settled by hand. */
+let owedItems = [
+  { id: '2026-12-06|e:9000003', week: '2026-12-06', eid: '9000003', badge: '777003', name: 'Cara Kim', market: 'Chicago',
+    branch: '20062', kind: 'unpaid', paid: 30, beeline: 38, owed: 8, addedAfterPayroll: true, status: 'open',
+    firstSeen: '2026-12-10T13:00:00Z', submittedAt: '2026-12-10T14:12' },
+  { id: '2026-12-06|b:777009', week: '2026-12-06', eid: '', badge: '777009', name: 'Ida Moss', market: 'Chicago',
+    kind: 'notPaid', paid: 0, beeline: 24, owed: 24, status: 'resolved', closedBy: 'Ana Diaz', note: 'Paid on a manual check 12/12',
+    firstSeen: '2026-12-10T13:00:00Z' }
+];
 const dom = new JSDOM(`<!doctype html><html><body class="suite-active">
  <div id="suite-root"></div><header>h</header><main id="recon-main"><div id="tbody">R</div></main></body></html>`,
   { runScripts: 'outside-only', url: 'https://geodis.ebtools.pro/' });
@@ -102,6 +111,11 @@ w.fetch = (url, opt) => {
       const i = stores.discrepancies.findIndex(x => x.id === body.id);
       if (i !== -1) stores.discrepancies[i] = Object.assign({}, stores.discrepancies[i], body);
     }
+    if (u.indexOf('owed=1') !== -1) {
+      const i = owedItems.findIndex(x => x.id === body.id);
+      owedItems[i] = Object.assign({}, owedItems[i], { status: body.resolved ? 'resolved' : 'open', note: body.note });
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, item: owedItems[i] }) });
+    }
     if (u.indexOf('payroll=1') !== -1 && body.closesAt !== undefined) {
       const wk = u.match(/week=([\d-]+)/)[1];
       periods[wk].closesAt = body.closesAt;
@@ -110,6 +124,9 @@ w.fetch = (url, opt) => {
   }
   if (u.indexOf('payroll=1&open=1') !== -1) {
     return Promise.resolve({ ok: true, json: () => Promise.resolve({ changes: openChanges }) });
+  }
+  if (u.indexOf('payrollRegister=1&owed=1') !== -1) {
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ items: owedItems, weeks: {} }) });
   }
   if (u.indexOf('payrollRegister=1') !== -1) {
     const rw = u.match(/week=([\d-]+)/);
@@ -294,6 +311,11 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('hours added after payroll are bannered', /Beeline hours submitted after payroll ran/.test(d.body.textContent));
   t('the differences are listed, matches left out', !!rowFor('Cara Kim') && !!rowFor('Ida Moss') && !!rowFor('Dan Lopez') && !rowFor('Ava Reed'));
   t('explained lines are left out of the differences', !rowFor('Eli Park'));
+  t('somebody owed says it is an open task, with the way to resolve it', /Owed · open task/.test(rowFor('Cara Kim').textContent) &&
+    !!rowFor('Cara Kim').querySelector('[data-owed="2026-12-06|e:9000003"]'));
+  t('one settled by hand says who settled it and how', /Resolved by Ana Diaz/.test(rowFor('Ida Moss').textContent) &&
+    /manual check/.test(rowFor('Ida Moss').textContent) && /Reopen/.test(rowFor('Ida Moss').textContent));
+  t('the count of who is still owed, across weeks', /1 associate owed hours, across 1 week/.test(d.body.textContent));
   t('the branch summary is named, and the branch without one', /Branch summary for 20062/.test(d.body.textContent) &&
     !/none for/.test(d.body.textContent));
   t('explained ones are counted', $$('.metric').some(m => /Explained/.test(m.textContent) &&
@@ -346,6 +368,24 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
     !!rpost && /week=2026-08-23/.test(rpost.url) && rpost.body.review.key === 'CHG-tk1' && rpost.body.review.reviewed === true &&
     rpost.body.review.note === 'Matches the corrected timecard');
   t('and it leaves the queue', !hcRow());
+
+  console.log('— owed hours are a task until they are paid —');
+  const owRow = () => $$('tbody tr').filter(r => /Owed 8 hrs · Cara Kim · week ending 2026-12-06/.test(r.textContent))[0];
+  t('Cara is a task, saying why', !!owRow() && /added to Beeline after payroll ran/.test(owRow().textContent));
+  t('one already resolved is not', !$$('tbody tr').some(r => /Ida Moss/.test(r.textContent)));
+  t('the queue can be narrowed to them', $$('option').some(o => o.value === 'owed' && /From Paid vs Beeline/.test(o.textContent)));
+  const nOwed = posts.length;
+  click(owRow().querySelector('[data-owed]'));
+  await settle(20);
+  const of = $('[data-owed-form]');
+  t('resolving asks how it was settled', !!of && /owed <b>8 hrs<\/b>/.test(of.innerHTML));
+  of.querySelector('[name="note"]').value = 'MCR 12/19, 8 h';
+  of.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(60);
+  const opost = posts.slice(nOwed).filter(p => p.url && /owed=1/.test(p.url))[0];
+  t('it is resolved on the server, with the note', !!opost && opost.body.id === '2026-12-06|e:9000003' &&
+    opost.body.resolved === true && opost.body.note === 'MCR 12/19, 8 h');
+  t('and it leaves the queue', !owRow());
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

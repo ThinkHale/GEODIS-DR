@@ -1066,6 +1066,183 @@
     if (via) out.via = via;
     return out;
   }
+  /* ---------- what is owed ----------
+     A week's comparison is worked out on every read and never stored, so on its
+     own it cannot remember that somebody was owed, tell anyone, or notice when
+     it was put right. This list does. Each comparison the server runs (a
+     register or Branch Summary arriving, or the daily Beeline pull for a week
+     that has registers) passes its lines through updateOwed:
+
+       - a person with more hours in Beeline than were paid (unpaid), or in
+         Beeline in a market the registers pay and on no register (notPaid),
+         is an item: open, a task, and in the next morning's email;
+       - an open item the comparison no longer shows as owed is cleared;
+       - a later week's Branch Summary that pays hours for that week closes it
+         as corrected (applyCorrections);
+       - and anyone can mark one resolved, which is how an item whose
+         correction cannot be seen (an MCR line shows 0 hours) gets closed.
+
+     A closed item stays closed unless Beeline rises past what it was closed
+     at, which is exactly the change after the week stopped being looked at
+     that this exists to catch.
+
+     The comparison has Beeline rows only while the daily 30-day timesheet
+     report still carries the week, so a week is watched for about 30 days. */
+  var OWED_KINDS = { unpaid: true, notPaid: true };
+  var OWED_KEEP_DAYS = 180;
+  function owedId(week, l) {
+    return week + '|' + (l.eid ? 'e:' + l.eid : 'b:' + (l.badge || l.name || ''));
+  }
+  function owedOf(l) { return round2(l.kind === 'notPaid' ? l.beeline : l.diff); }
+  function owedReason(it) {
+    return it.kind === 'notPaid' ? 'on no payroll register'
+      : it.addedAfterPayroll ? 'added to Beeline after payroll ran' : 'Beeline is above what was paid';
+  }
+  function updateOwed(doc, week, result, now) {
+    doc = doc && typeof doc === 'object' ? doc : {};
+    now = now || new Date().toISOString();
+    result = result || {};
+    var items = (Array.isArray(doc.items) ? doc.items : []).map(function (it) { return Object.assign({}, it); });
+    var weeks = Object.assign({}, doc.weeks && typeof doc.weeks === 'object' ? doc.weeks : {});
+    weeks[week] = { markets: ((result.summary && result.summary.markets) || []).slice(), comparedAt: now };
+    var index = new Map();
+    items.forEach(function (it, i) { index.set(it.id, i); });
+    var lineOf = new Map();
+    (result.lines || []).forEach(function (l) { lineOf.set(owedId(week, l), l); });
+    var seen = new Set(), added = [], reopened = [], cleared = [];
+    (result.lines || []).forEach(function (l) {
+      if (!OWED_KINDS[l.kind]) return;
+      var owed = owedOf(l);
+      if (owed <= MATCH_TOLERANCE) return;
+      var id = owedId(week, l);
+      if (seen.has(id)) return;
+      seen.add(id);
+      var fresh = { week: week, eid: l.eid || '', badge: l.badge || '', name: l.name || '', market: l.market || '',
+        location: l.location || '', branch: l.branch || '', kind: l.kind, paid: l.paid, beeline: l.beeline, owed: owed,
+        addedAfterPayroll: !!l.addedAfterPayroll, submittedAt: l.submittedAt || '', lastSeen: now };
+      var i = index.get(id);
+      if (i === undefined) {
+        var it = Object.assign({ id: id, status: 'open', firstSeen: now }, fresh);
+        items.push(it);
+        added.push(it);
+        return;
+      }
+      var prev = items[i], next = Object.assign({}, prev, fresh);
+      var closedAt = prev.closedOwed != null ? prev.closedOwed : prev.owed;
+      var rose = (prev.status === 'resolved' || prev.status === 'corrected') && owed > round2(closedAt + MATCH_TOLERANCE);
+      if (prev.status === 'cleared' || rose) {
+        next.status = 'open';
+        next.note = rose ? 'Reopened: Beeline rose to ' + l.beeline + ' h after this was ' + prev.status +
+          ' at ' + closedAt + ' h owed.' : 'Owed again after it had cleared.';
+        ['closedAt', 'closedBy', 'closedById', 'closedOwed', 'correctedOn', 'notifiedAt'].forEach(function (k) { delete next[k]; });
+        reopened.push(next);
+      }
+      items[i] = next;
+    });
+    items.forEach(function (it, i) {
+      if (it.week !== week || it.status !== 'open' || seen.has(it.id)) return;
+      var now_ = lineOf.get(it.id);
+      items[i] = Object.assign({}, it, { status: 'cleared', closedAt: now, closedBy: 'Paid vs Beeline', closedOwed: it.owed,
+        note: now_ ? 'No longer owed: Paid vs Beeline now reads ' + (REGISTER_KINDS[now_.kind] || now_.kind) +
+          ' (' + now_.paid + ' h paid, ' + now_.beeline + ' h in Beeline).'
+          : 'No longer owed: the hours are no longer in Beeline.' });
+      cleared.push(items[i]);
+    });
+    // Closed items are history; they go once they are well past any pay period.
+    var keepFrom = addDays(String(now).slice(0, 10), -OWED_KEEP_DAYS);
+    items = items.filter(function (it) { return it.status === 'open' || String(it.week) >= keepFrom; });
+    return { doc: { updatedAt: now, weeks: weeks, items: items }, added: added, reopened: reopened, cleared: cleared };
+  }
+  /* A later Branch Summary that pays GEODIS hours worked in an open item's
+     week, for that person. Enough of them close the item as corrected; fewer,
+     or a line that carries no hours (an MCR shows 0), leave it open with a
+     note of what was found, for somebody to confirm and mark resolved. */
+  function correctionLinesFor(item, summaries) {
+    var out = [];
+    if (!item || !item.eid) return out;
+    var from = addDays(item.week, -7);
+    (summaries || []).forEach(function (s) {
+      if (!s || !Array.isArray(s.lines) || !(String(s.weekEnding) > item.week)) return;
+      s.lines.forEach(function (l) {
+        if (String(l.eid) !== String(item.eid) || l.kind === 'otherPay') return;
+        if (!l.weekEnding || !(l.weekEnding <= item.week && l.weekEnding > from)) return;
+        if (l.client && !isGeodisClient(l.client)) return;
+        out.push({ paidOn: s.weekEnding, branch: s.branch || '', code: l.code || '', method: l.method || '',
+          kind: l.kind, hours: round2(Number(l.hours || 0)) });
+      });
+    });
+    return out.sort(function (a, b) { return String(a.paidOn).localeCompare(String(b.paidOn)); });
+  }
+  function applyCorrections(doc, summaries, now) {
+    now = now || new Date().toISOString();
+    var corrected = [], noted = [];
+    var items = ((doc && doc.items) || []).map(function (it) {
+      if (it.status !== 'open' || !it.eid) return it;
+      var found = correctionLinesFor(it, summaries);
+      if (!found.length) return it;
+      var worked = round2(found.filter(function (c) { return c.kind === 'worked'; })
+        .reduce(function (a, c) { return a + c.hours; }, 0));
+      var on = found[found.length - 1].paidOn;
+      var what = found.map(function (c) { return c.method + ' ' + c.code + ' ' + c.hours + ' h'; }).join(', ');
+      var correction = { weekEnding: on, hours: worked, lines: found.slice(0, 10) };
+      if (worked >= round2(it.owed - MATCH_TOLERANCE)) {
+        var done = Object.assign({}, it, { status: 'corrected', correctedOn: on, closedAt: now,
+          closedBy: 'Branch summary', closedOwed: it.owed, correction: correction,
+          note: 'Paid on the week ending ' + shortDay(on) + ' check: ' + what + '.' });
+        corrected.push(done);
+        return done;
+      }
+      var note = 'A correction for this week is on the ' + shortDay(on) + ' Branch Summary (' + what + '), ' +
+        (worked > 0 ? worked + ' h of the ' + it.owed + ' h owed' : 'with no hours shown') +
+        '. Check it was paid, then mark it resolved.';
+      if (it.note === note) return it;
+      var kept = Object.assign({}, it, { correction: correction, note: note });
+      noted.push(kept);
+      return kept;
+    });
+    return { doc: Object.assign({}, doc, { items: items }), corrected: corrected, noted: noted };
+  }
+  function owedNoticeOf(items, opts) {
+    opts = opts || {};
+    items = (items || []).slice();
+    if (!items.length) return null;
+    var total = round2(items.reduce(function (a, it) { return a + Number(it.owed || 0); }, 0));
+    var people = new Set(items.map(function (it) { return it.eid || it.badge || it.name; })).size;
+    items.sort(function (a, b) {
+      return String(a.market || '').localeCompare(String(b.market || '')) ||
+        String(a.week).localeCompare(String(b.week)) || b.owed - a.owed;
+    });
+    var subject = 'GEODIS hours owed: ' + people + ' associate' + (people === 1 ? '' : 's') + ', ' + fmtHours(total) + ' hrs';
+    var intro = items.length + ' associate-week' + (items.length === 1 ? '' : 's') + ' with more hours in Beeline than ' +
+      'the payroll register paid. Each is a task in the GEODIS Suite until it is paid: a later Branch Summary that ' +
+      'pays the hours closes it, or mark it resolved on Payroll › Paid vs Beeline.';
+    var line = function (it) {
+      return (it.name || it.badge) + (it.badge ? ' (badge ' + it.badge + ')' : '') + ' · week ending ' + shortDay(it.week) +
+        ' · paid ' + fmtHours(it.paid) + ', Beeline ' + fmtHours(it.beeline) + ' · owed ' + fmtHours(it.owed) +
+        ' · ' + owedReason(it) + (it.market ? ' · ' + it.market : '');
+    };
+    var text = intro + '\n\n' + items.map(function (it) { return '• ' + line(it); }).join('\n') +
+      (opts.link ? '\n\n' + opts.link : '');
+    var html = '<p>' + escHtml(intro) + '</p><table cellpadding="4" style="border-collapse:collapse">' +
+      '<tr><th align="left">Associate</th><th align="left">Week ending</th><th align="right">Paid</th>' +
+      '<th align="right">Beeline</th><th align="right">Owed</th><th align="left">Why</th><th align="left">Market</th></tr>' +
+      items.map(function (it) {
+        return '<tr><td>' + escHtml(it.name || it.badge) + (it.badge ? '<br><small>badge ' + escHtml(it.badge) + '</small>' : '') +
+          '</td><td>' + escHtml(shortDay(it.week)) + '</td><td align="right">' + escHtml(fmtHours(it.paid)) +
+          '</td><td align="right">' + escHtml(fmtHours(it.beeline)) + '</td><td align="right"><b>' + escHtml(fmtHours(it.owed)) +
+          '</b></td><td>' + escHtml(owedReason(it)) + '</td><td>' + escHtml(it.market || it.location || '') + '</td></tr>';
+      }).join('') + '</table>' +
+      (opts.link ? '<p><a href="' + escHtml(opts.link) + '">Open Paid vs Beeline in the GEODIS Suite</a></p>' : '');
+    return { subject: subject, text: text, html: html, count: items.length, people: people, owed: total };
+  }
+  /* One email for the morning: what is owed first, then the hour changes. */
+  function combineNotices(a, b) {
+    if (!a) return b || null;
+    if (!b) return a;
+    return { subject: a.subject + ' · ' + b.subject, text: a.text + '\n\n' + b.text,
+      html: a.html + '<hr>' + b.html, count: (a.count || 0) + (b.count || 0) };
+  }
+
   var REGISTER_KINDS = {
     unpaid: 'Beeline above paid',
     notPaid: 'In Beeline, not paid',
@@ -1109,6 +1286,13 @@
     summaryBreakdowns: summaryBreakdowns,
     breakdownText: breakdownText,
     payCodeOf: payCodeOf,
+    owedId: owedId,
+    owedReason: owedReason,
+    updateOwed: updateOwed,
+    correctionLinesFor: correctionLinesFor,
+    applyCorrections: applyCorrections,
+    owedNoticeOf: owedNoticeOf,
+    combineNotices: combineNotices,
     MATCH_TOLERANCE: MATCH_TOLERANCE,
     REGISTER_KINDS: REGISTER_KINDS
   };

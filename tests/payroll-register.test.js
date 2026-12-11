@@ -312,6 +312,7 @@ console.log('— through the endpoint —');
     cut('async function readRawFile(', '/* ---------- shared, badge-keyed stores'),
     cut('async function readJsonFile(', 'async function handleCollection('),
     cut('function dateKeyOf', '/* GET  ?schedule=1'),
+    cut('/* ---------- the open-changes list ----------', '/* Midnight in Chicago on a given day'),
     cut('/* ---------- the weekly payroll register ----------', '/* ---------- the live PLX workbook'),
     cut('function parseToState(', 'exports.syncReport')
   ].join('\n');
@@ -442,6 +443,62 @@ console.log('— through the endpoint —');
   r = await post(bbrBook('30080', [bbr(G, '9000009', '11/29/2026', '51R - Regular Pay', 40)]), '30080 Branch Summary 11.29.2026.xlsx');
   t('a summary before its register is kept for later', r.code === 200 && r.body.summary === null && /No payroll register/.test(r.body.note) &&
     !!files[SUMMARY_DIR + '/2026-11-29/30080.json']);
+
+  console.log('— what is owed —');
+  const OWED = 'payroll/owed.json';
+  const owedDoc = () => JSON.parse(files[OWED] || '{}');
+  const owedOf = badge => (owedDoc().items || []).filter(it => it.badge === badge)[0];
+  t('Ben, paid short with hours added after payroll, is owed', owedOf('215002') && owedOf('215002').status === 'open' &&
+    owedOf('215002').owed === 4 && owedOf('215002').addedAfterPayroll && owedOf('215002').week === '2026-12-06');
+  t('Dan was owed until the 20078 register paid him, then cleared', owedOf('215004') &&
+    owedOf('215004').status === 'cleared' && /Matches/.test(owedOf('215004').note));
+  t('the week records the markets its registers pay', owedDoc().weeks['2026-12-06'].markets.join() === 'Chicago');
+  g = await get({ owed: '1' });
+  t('the list is served to an account', g.code === 200 && g.body.items.some(it => it.badge === '215002'));
+  t('and not without one', (await get({ owed: '1' }, { authorization: '' })).code === 401);
+
+  // Ava's 4 hours went in on the 11th; a reposted register sees them.
+  r = await post(reg20062, 'pr142-1288-20261209172028.csv');
+  t('a register post answers with how many are owed', r.body.owedOpen === 2 && owedOf('215001').owed === 4);
+
+  // The next week's summary pays Ben's 4 hours for 12/6 and shows an MCR for Ava with no hours.
+  r = await post(bbrBook('20062', [bbr(G, '9000002', '12/13/2026', '51R - Regular Pay', 40),
+    bbr(G, '9000002', '12/6/2026', '51R - Regular Pay', 4, 'PBA'),
+    bbr(G, '9000001', '12/13/2026', '51R - Regular Pay', 40), bbr(G, '9000001', '12/6/2026', '51R - Regular Pay', 0, 'MCR')]),
+    '20062 Branch Summary 12.13.2026.xlsx');
+  t('a later summary that pays the hours closes the item as corrected', r.body.owedCorrected === 1 &&
+    owedOf('215002').status === 'corrected' && owedOf('215002').correctedOn === '2026-12-13');
+  t('one with no hours shown stays open, saying what was found', owedOf('215001').status === 'open' &&
+    /12\/13 Branch Summary/.test(owedOf('215001').note) && /mark it resolved/.test(owedOf('215001').note));
+  r = await post(reg20062, 'pr142-1288-20261209172028.csv');
+  t('the original week still reads short, but a corrected item stays closed', owedOf('215002').status === 'corrected');
+
+  const owedPost = async (body, hdrs) => {
+    const res = mkRes();
+    await handlePayrollRegister({ method: 'POST', query: { payrollRegister: '1', owed: '1' }, body: body,
+      get: reqGet(Object.assign({ authorization: 'Bearer test-token', origin: 'https://geodis.ebtools.pro' }, hdrs || {})) }, res);
+    return res;
+  };
+  const avaId = owedOf('215001').id;
+  t('resolving needs the suite\'s own origin', (await owedPost({ id: avaId, resolved: true }, { origin: 'https://evil.example' })).code === 403);
+  t('and an account', (await owedPost({ id: avaId, resolved: true }, { authorization: '' })).code === 401);
+  t('an unknown item is a 404', (await owedPost({ id: 'nope', resolved: true })).code === 404);
+  r = await owedPost({ id: avaId, resolved: true, note: 'MCR paid 4 h on 12/19' });
+  t('an editor marks it resolved, with who and why', r.code === 200 && owedOf('215001').status === 'resolved' &&
+    owedOf('215001').note === 'MCR paid 4 h on 12/19' && !!owedOf('215001').closedBy);
+  r = await post(reg20062, 'pr142-1288-20261209172028.csv');
+  t('the same hours again leave it resolved', owedOf('215001').status === 'resolved');
+
+  // Ava's week changes again after it was closed: that is what this is for.
+  p.snapshots.push({ takenAt: '2026-12-20T12:00:00Z', rows: p.snapshots[2].rows.map(x => Object.assign({}, x,
+    x.badge === '215001' ? { hours: 46, submittedAt: '2026-12-19T07:00' } : {})) });
+  files[PAYROLL_DIR + '/2026-12-06.json'] = JSON.stringify(p);
+  r = await post(reg20062, 'pr142-1288-20261209172028.csv');
+  t('Beeline rising past what it was closed at reopens it', owedOf('215001').status === 'open' &&
+    owedOf('215001').owed === 6 && !owedOf('215001').notifiedAt);
+  r = await owedPost({ id: avaId, resolved: true });
+  r = await owedPost({ id: avaId, resolved: false });
+  t('un-resolving puts it back on the queue', owedOf('215001').status === 'open' && !owedOf('215001').closedAt);
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

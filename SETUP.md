@@ -347,6 +347,13 @@ Each change:
   There is no second place to close it;
 - is in the **notice** the upload returns, for the flow to email.
 
+The exception is a week whose payroll registers are in, for a change in a
+market those registers pay. That change is still recorded on its week, but it
+is not a task and is not emailed. Paid vs Beeline compares the same hours with
+what was actually paid, and raises a task only when somebody is owed (see
+*What is owed*, under the payroll register). A change already on the open
+list leaves it once the register arrives.
+
 Two days are not covered: a change made after Wednesday's pull has been
 taken, but before the bulk submission is final, lands in the baseline. A week
 that arrives with under 60% of the people it had last time is skipped (not
@@ -385,6 +392,11 @@ turned off until the function with `?timesheets=1` is deployed).
    The body is a table of every change: associate, badge, week, before, after,
    the change, when it landed in Beeline, and market. It ends with a link to
    the Hours tab.
+
+   Since 2026-12-11 the same email also lists, first, anybody newly owed hours
+   (*What is owed*). `changes` counts everything the email lists, so the
+   condition needs no edit. `hourChanges` is every change recorded and `owed`
+   the people newly owed.
 
 The response also carries `weeks` (each week's state: `open`, `watched`,
 `past`, and whether this run was its baseline), `unmatched` (Kronos ids not in
@@ -673,6 +685,50 @@ incentives, and one person paid 40.66 hours entirely for another client.
 
 For every matching person, the summary's lines added up exactly to the
 register's hours.
+
+### What is owed
+
+The comparison is worked out on every read and never stored, so on its own it
+cannot remember who was owed, tell anyone, or notice when it was put right.
+`payroll/owed.json` does. A week is compared, and the list brought up to date,
+whenever:
+- a register arrives;
+- a Branch Summary arrives;
+- the daily 30-day timesheet report includes a week that has registers.
+
+That last one means a week stays watched for about 30 days, for as long as the
+report carries it.
+
+An item is an associate-week where Beeline has more than was paid:
+- *Beeline above paid*: the difference is owed;
+- *In Beeline, not paid*: all of the Beeline hours are owed.
+
+Each item:
+- is a **task** in the Tasks queue ("Owed 4 hrs · name · week ending ·
+  (paid 36, Beeline 40)"), source *From Paid vs Beeline*, urgent after four
+  hours like any payroll task;
+- is in the **next morning's email**, once (see the timesheet flow above);
+- shows on **Payroll › Paid vs Beeline** beside its line, with a *Mark
+  resolved* button. The tab also counts who is still owed across all weeks.
+
+It closes in one of three ways:
+- **Corrected.** A later week's Branch Summary has a line for that person,
+  for that week, for GEODIS hours worked (an MCR or PBA). If those hours cover
+  what is owed, the item closes on its own, noting the check that paid it.
+  When an MCR shows no hours, or fewer than owed, the item stays open with a
+  note saying where the correction was found, for somebody to confirm.
+- **Cleared.** A later comparison no longer shows the person as owed, for
+  example because the hours came back out of Beeline.
+- **Resolved.** Somebody marks it resolved, saying how it was settled. This is
+  for what nothing automatic can see: an off-cycle check, an MCR with no hours
+  shown, or not owed after all. A resolved item can be reopened.
+
+An item that was closed reopens if Beeline later rises past what it was
+closed at, and it is emailed again. Closed items are dropped after 180 days.
+
+On the first run, week ending 2026-12-06 had one person to raise: 40.64 hours
+in St. Louis on no register. No employee number places them, so only *Mark
+resolved* can close that item.
 
 ### Check it
 

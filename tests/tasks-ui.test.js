@@ -46,7 +46,13 @@ const timeOff = [
   { id: 'TO-PIA', badge: 'b4', name: 'Pia Nunez', type: 'PTO', start: '2026-09-12',
     status: 'Submitted to Payroll', source: 'IL Shared PTO Tracker', submittedAt: ago(60) },
   { id: 'TO-OLD-PIA', badge: 'b4', name: 'Pia Nunez', type: 'PTO', start: '2026-09-12',
-    status: 'Received', source: 'Geodis Chicago PTO Payroll Tracker.xlsx', submittedAt: ago(90) }
+    status: 'Received', source: 'Geodis Chicago PTO Payroll Tracker.xlsx', submittedAt: ago(90) },
+  /* Logged on the tracker with no decision yet. It is worked on the tracker,
+     not here, so it is not a task -- but Time Off still lists it. */
+  { id: 'TO-SHEET', badge: 'b7', name: 'Tess Sheet', type: 'PTO', start: inDays(12),
+    status: 'Received', source: 'IL Shared PTO Tracker', submittedAt: ago(30) },
+  { id: 'TO-SHEET-OLD', badge: 'b8', name: 'Val Workbook', type: 'PTO', start: inDays(14),
+    status: 'Received', source: 'Geodis Chicago PTO Payroll Tracker.xlsx', submittedAt: ago(30) }
 ];
 const discrepancies = [
   { id: 'D1', badge: 'b2', name: 'Ben Ortiz', details: 'Eight hours missing on Tuesday',
@@ -179,7 +185,10 @@ const upload = (kind, aoa, name) => {
      of there -- it is completed when it reaches the processed tab, not before. */
   t('a request already with payroll is not queued as work',
     txt().indexOf('Pia Nunez') === -1);
+  t('a request already on the PTO spreadsheet is not a task',
+    txt().indexOf('Tess Sheet') === -1 && txt().indexOf('Val Workbook') === -1);
   click($('[data-nav="timeoff"]'));
+  t('but Time Off still lists it', d.body.textContent.indexOf('Tess Sheet') !== -1);
   const completedToggle = $('#timeoff-completed');
   completedToggle.checked = true;
   completedToggle.dispatchEvent(new w.Event('change', { bubbles: true }));

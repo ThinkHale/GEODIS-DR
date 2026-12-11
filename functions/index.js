@@ -273,6 +273,11 @@ const SUMMARY_DIR = 'payroll/branch-summaries'; // {weekEnding}/{branch}.json --
    the Tasks queue derives its "hours changed" tasks from. Kept beside the
    periods so the queue does not have to read every week to find them. */
 const OPEN_HOUR_CHANGES_PATH = 'payroll/open-changes.json';
+/* Associates owed hours: what Paid vs Beeline found paid short, until a later
+   check pays it or somebody marks it resolved (Payroll.updateOwed). Its weeks
+   map records, per compared week, the markets the registers pay -- an hour
+   change in one of those is followed here instead of as its own task. */
+const OWED_PATH = 'payroll/owed.json';
 const TIMESHEETS_RAW_PATH = 'raw/timesheets-latest.xlsx';   // the last 30-day timesheet report
 /* Which feed a pull came from. The timesheet report keys rows by Kronos id and
    the older ?payroll rows feed by badge, so a pull is only ever compared with
@@ -1943,13 +1948,14 @@ async function handlePayroll(req, res) {
    add: changes to list (each gets its key as id); drop: keys to take off. */
 async function updateOpenHourChanges(add, drop) {
   const doc = await readJsonFile(OPEN_HOUR_CHANGES_PATH);
+  const covered = coveredByRegister(await readJsonFile(OWED_PATH));
   let list = Array.isArray(doc.changes) ? doc.changes : [];
   const gone = new Set(drop || []);
-  if (gone.size) list = list.filter(c => !gone.has(c.id));
+  list = list.filter(c => !gone.has(c.id) && !covered(c));
   const have = new Set(list.map(c => c.id));
   (add || []).forEach(c => {
     const id = Payroll.changeKey(c);
-    if (have.has(id)) return;
+    if (have.has(id) || covered(c)) return;
     have.add(id);
     list.push(Object.assign({ id: id }, c));
   });
@@ -1958,6 +1964,18 @@ async function updateOpenHourChanges(add, drop) {
     contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
   });
   return list.length;
+}
+
+/* A change to hours on a week that has a payroll register, in a market that
+   register pays, is not a task of its own: Paid vs Beeline compares the same
+   hours with what was actually paid, and raises one only when somebody is
+   owed. The change itself stays on its week, on Payroll › Beeline hours. */
+function coveredByRegister(owedDoc) {
+  const weeks = (owedDoc && owedDoc.weeks) || {};
+  return c => {
+    const w = c && weeks[c.weekEnding];
+    return !!(w && c.market && Array.isArray(w.markets) && w.markets.indexOf(c.market) !== -1);
+  };
 }
 
 /* Midnight in Chicago on a given day, as an instant. The offset is asked of the
@@ -2083,15 +2101,48 @@ async function handleTimesheets(req, res) {
       compared: compare, people: rows.length, changes: compare ? diff.changes.length : 0 });
   }
 
+  /* Every week this pull stored that has registers is compared with what was
+     paid, so hours added after payroll closed become an owed item the morning
+     after they go in -- for as long as the report carries the week. */
+  let owedDoc = null;
+  const cache = {};
+  for (const w of weeks) {
+    if (w.skipped) continue;
+    const registers = await registersOfWeek(w.weekEnding);
+    if (!registers.length) continue;
+    try {
+      const result = await registerComparison(w.weekEnding, registers, cache);
+      owedDoc = await refreshOwed(w.weekEnding, result);
+      w.registers = registers.length;
+      w.owedOpen = result.lines.filter(l => l.kind === 'unpaid' || l.kind === 'notPaid').length;
+    } catch (err) {
+      warnings.push('Week ending ' + w.weekEnding + ' could not be compared with its payroll registers: ' + (err && err.message || err));
+    }
+  }
+  if (!owedDoc) owedDoc = await readJsonFile(OWED_PATH);
+  const covered = coveredByRegister(owedDoc);
+  const alerts = recorded.filter(c => !covered(c));
   if (recorded.length) await updateOpenHourChanges(recorded, []);
+  // Owed items go into one email each: the first morning after they are found.
+  const toTell = (Array.isArray(owedDoc.items) ? owedDoc.items : []).filter(it => it.status === 'open' && !it.notifiedAt);
+  if (toTell.length) {
+    const told = new Set(toTell.map(it => it.id));
+    owedDoc.items = owedDoc.items.map(it => told.has(it.id) ? Object.assign({}, it, { notifiedAt: takenAt }) : it);
+    await saveOwed(owedDoc);
+  }
   await bucket.file(TIMESHEETS_RAW_PATH).save(buffer, {
     contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   });
   if (unmatched) warnings.push(unmatched + ' person-week(s) could not be found in the Beeline export (by Kronos id, or by name with the start date or building), so they carry no badge.');
+  /* `changes` is what the notice lists, because the flow emails when it is
+     above zero: owed items, and the hour changes no register covers.
+     `hourChanges` is every change recorded, covered or not. */
   res.status(200).json({
     ok: true, takenAt: takenAt, rows: parsed.rows.length, unmatched: unmatched,
-    weeks: weeks, changes: recorded.length,
-    notice: Payroll.noticeOf(recorded, { link: NOTES_ORIGIN + '/?view=payroll&tab=hours' }),
+    weeks: weeks, changes: alerts.length + toTell.length, hourChanges: recorded.length, owed: toTell.length,
+    notice: Payroll.combineNotices(
+      Payroll.owedNoticeOf(toTell, { link: NOTES_ORIGIN + '/?view=payroll&tab=paid' }),
+      Payroll.noticeOf(alerts, { link: NOTES_ORIGIN + '/?view=payroll&tab=hours' })),
     warnings: warnings
   });
 }
@@ -2152,14 +2203,15 @@ async function summariesOfWeek(week) {
   }
   return out.sort((a, b) => String(a.branch).localeCompare(String(b.branch)));
 }
-async function registerComparison(week, registers) {
+async function registerComparison(week, registers, cache) {
+  cache = cache || {};
   const summaries = await summariesOfWeek(week);
   const period = await readJsonFile(PAYROLL_DIR + '/' + week + '.json');
   const snaps = Array.isArray(period.snapshots) ? period.snapshots : [];
   const latest = snaps.length ? snaps[snaps.length - 1] : null;
   const beeRows = latest && Array.isArray(latest.rows) ? latest.rows : [];
-  const crm = await crmPeopleByEid();
-  const snapshot = await readJsonFile(SNAPSHOT_PATH);
+  const crm = cache.crm || (cache.crm = await crmPeopleByEid());
+  const snapshot = cache.snapshot || (cache.snapshot = await readJsonFile(SNAPSHOT_PATH));
   const marketOfBadge = new Map();
   (Array.isArray(snapshot.records) ? snapshot.records : []).forEach(r => {
     if (r && r.badge && r.market) marketOfBadge.set(String(r.badge), r.market);
@@ -2183,6 +2235,7 @@ async function registerComparison(week, registers) {
 async function handlePayrollRegister(req, res) {
   setKvCors(res);
   if (req.method === 'OPTIONS') { res.status(204).send(''); return; }
+  if (req.query.owed !== undefined) { await handleOwed(req, res); return; }
   if (req.method === 'GET') {
     const actor = await requireUser(req, res, 'view');
     if (!actor) return;
@@ -2242,9 +2295,10 @@ async function handlePayrollRegister(req, res) {
     contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
   });
   const result = await registerComparison(reg.weekEnding, await registersOfWeek(reg.weekEnding));
+  const owed = await refreshOwed(reg.weekEnding, result);
   res.status(200).json({ ok: true, fileName, branch: reg.branch, branchName: reg.branchName,
     weekEnding: reg.weekEnding, checkDate: reg.checkDate, ranAt: reg.ranAt, people: reg.people, hours: reg.hours,
-    summary: result.summary, warnings: reg.warnings });
+    summary: result.summary, owedOpen: openOwedCount(owed), warnings: reg.warnings });
 }
 
 function isBranchSummary(aoa) {
@@ -2266,11 +2320,108 @@ async function saveBranchSummary(res, aoa, fileName) {
   });
   const registers = await registersOfWeek(sum.weekEnding);
   const result = registers.length ? await registerComparison(sum.weekEnding, registers) : null;
+  // A summary can pay an earlier week's owed hours, so corrections are looked
+  // for whether or not this week's registers are in.
+  const before = await readJsonFile(OWED_PATH);
+  const owed = await refreshOwed(result ? sum.weekEnding : '', result);
+  const closedNow = (owed.items || []).filter(it => it.status === 'corrected' &&
+    !(before.items || []).some(b => b.id === it.id && b.status === 'corrected')).length;
   res.status(200).json({ ok: true, kind: 'branchSummary', fileName, branch: sum.branch, weekEnding: sum.weekEnding,
     lines: sum.lines.length, people: sum.people, corrections: sum.corrections,
-    summary: result ? result.summary : null,
+    summary: result ? result.summary : null, owedOpen: openOwedCount(owed), owedCorrected: closedNow,
     note: registers.length ? undefined : 'No payroll register for this week yet; the summary is kept for when it arrives.',
     warnings: sum.warnings });
+}
+
+/* ---------- what is owed ----------
+   refreshOwed(week, result): folds one week's comparison into the owed list
+   (when there is one), then closes whatever a later Branch Summary has paid,
+   and takes the hour changes the comparison now covers off the open list.
+   Returns the saved list. */
+async function refreshOwed(week, result) {
+  const now = new Date().toISOString();
+  let doc = await readJsonFile(OWED_PATH);
+  if (week && result) doc = Payroll.updateOwed(doc, week, result, now).doc;
+  const open = (doc.items || []).filter(it => it.status === 'open' && it.eid);
+  if (open.length) {
+    const from = open.map(it => it.week).sort()[0];
+    doc = Payroll.applyCorrections(doc, await summariesAfter(from), now).doc;
+  }
+  await saveOwed(doc);
+  if (week && result) await updateOpenHourChanges([], []);
+  return doc;
+}
+async function saveOwed(doc) {
+  doc.updatedAt = new Date().toISOString();
+  await bucket.file(OWED_PATH).save(JSON.stringify(doc), {
+    contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
+  });
+}
+function openOwedCount(doc) {
+  return ((doc && doc.items) || []).filter(it => it.status === 'open').length;
+}
+async function summariesAfter(week) {
+  const [files] = await bucket.getFiles({ prefix: SUMMARY_DIR + '/' });
+  const out = [];
+  for (const f of files) {
+    const w = f.name.split('/')[2];
+    if (!/\.json$/.test(f.name) || !dateKeyOf(w) || !(w > week)) continue;
+    const s = await readJsonFile(f.name);
+    if (s && Array.isArray(s.lines)) out.push(s);
+  }
+  return out;
+}
+/* GET  ?payrollRegister=1&owed=1                -> { items, weeks }
+   POST ?payrollRegister=1&owed=1 { id, resolved, note }   (a signed-in editor)
+   Resolving is for an item nothing automatic can close: paid off-cycle, paid
+   by an MCR whose hours do not show, or not owed after all. Un-resolving puts
+   it back on the queue. */
+async function handleOwed(req, res) {
+  if (req.method === 'GET') {
+    const actor = await requireUser(req, res, 'view');
+    if (!actor) return;
+    res.set('Cache-Control', 'no-cache, max-age=0');
+    const doc = await readJsonFile(OWED_PATH);
+    let items = Array.isArray(doc.items) ? doc.items : [];
+    if (MarketAccess.hasRestriction(actor)) {
+      items = MarketAccess.filterRecords(actor, 'payroll', items, await datedMarketContext());
+    }
+    res.status(200).json({ ok: true, items: items, weeks: doc.weeks || {} });
+    return;
+  }
+  if (req.method !== 'POST') { res.status(405).json({ ok: false, error: 'Method not allowed' }); return; }
+  if (req.get('origin') !== NOTES_ORIGIN) { res.status(403).json({ ok: false, error: 'Forbidden origin' }); return; }
+  const actor = await requireUser(req, res, 'edit');
+  if (!actor) return;
+  const body = req.body || {};
+  const id = String(body.id || '').slice(0, 200);
+  const note = body.note == null ? '' : String(body.note);
+  if (!id || (body.resolved !== true && body.resolved !== false)) {
+    res.status(400).json({ ok: false, error: 'Expected an id and resolved true or false' }); return;
+  }
+  if (note.length > 500) { res.status(400).json({ ok: false, error: 'The note must be 500 characters or fewer' }); return; }
+  const doc = await readJsonFile(OWED_PATH);
+  const items = Array.isArray(doc.items) ? doc.items : [];
+  const i = items.findIndex(it => it.id === id);
+  if (i === -1) { res.status(404).json({ ok: false, error: 'That owed item was not found' }); return; }
+  if (MarketAccess.hasRestriction(actor) &&
+      !MarketAccess.recordDecision(actor, 'payroll', items[i], await datedMarketContext()).allowed) {
+    denyMarketWrite(res); return;
+  }
+  const audit = auditActor(actor);
+  const item = Object.assign({}, items[i]);
+  if (body.resolved) {
+    Object.assign(item, { status: 'resolved', closedAt: new Date().toISOString(), closedBy: audit.by,
+      closedById: audit.byId, closedOwed: item.owed, note: note || 'Marked resolved.' });
+  } else {
+    item.status = 'open';
+    item.note = note || 'Reopened by ' + audit.by + '.';
+    ['closedAt', 'closedBy', 'closedById', 'closedOwed', 'correctedOn'].forEach(k => { delete item[k]; });
+  }
+  items[i] = item;
+  doc.items = items;
+  await saveOwed(doc);
+  res.status(200).json({ ok: true, item: item });
 }
 
 /* ---------- the live PLX workbook ----------

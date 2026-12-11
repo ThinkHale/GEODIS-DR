@@ -20,7 +20,7 @@
      a valid Payroll tab just because both happen to use a `tab` parameter. */
   var TABS = {
     settings: ['account', 'users', 'connections', 'locations', 'shifts', 'links'],
-    payroll: ['discrepancies', 'hours']
+    payroll: ['discrepancies', 'hours', 'paid']
   };
 
   /* These are the only query-string names the parser consumes.  `query` is a

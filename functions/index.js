@@ -267,6 +267,7 @@ function plxPaths(market) {
     historyIndex: dir + '/history/index.json', series: dir + '/headcount-series.json' };
 }
 const PAYROLL_DIR = 'payroll/periods';    // {weekEnding}.json
+const REGISTER_DIR = 'payroll/registers'; // {weekEnding}/{branch}.json -- what each branch actually paid
 /* Hour changes on closed weeks that nobody has marked reviewed yet: the list
    the Tasks queue derives its "hours changed" tasks from. Kept beside the
    periods so the queue does not have to read every week to find them. */
@@ -2094,6 +2095,132 @@ async function handleTimesheets(req, res) {
   });
 }
 
+/* ---------- the weekly payroll register ----------
+   POST ?payrollRegister=1 { fileBase64, fileName }   (sync key; one flow per branch inbox)
+   GET  ?payrollRegister=1                            -> { weeks: [...] }
+   GET  ?payrollRegister=1&week=YYYY-MM-DD            -> registers + paid vs Beeline
+
+   "Payroll for branch NNNNN has completed" brings the register of what was
+   actually paid. Each one is kept per week and branch, so a second branch's
+   register for the same week adds to the first instead of replacing it, and a
+   re-sent one replaces its own branch only.
+
+   The comparison is not stored. It is worked out on every read from the stored
+   registers and the week's latest Beeline pull, so hours that go into Beeline
+   after payroll closed show up the next morning without anything re-posting the
+   register. A person reaches a badge through CRM's Employee Number: the actives
+   report, and the ends report for somebody whose assignment has since ended. */
+async function crmPeopleByEid() {
+  const byEid = new Map(), eidOfBadge = new Map();
+  for (const type of ['crm', 'ends']) {
+    let buf = null;
+    try { buf = await readRawFile(type); } catch (err) { buf = null; }
+    if (!buf) continue;
+    try {
+      Core.listPeople(parseToState(buf, 'crm')).forEach(p => {
+        if (!p.emp || !p.badge) return;
+        if (!eidOfBadge.has(p.badge)) eidOfBadge.set(p.badge, p.emp);
+        if (!byEid.has(p.emp)) byEid.set(p.emp, { badge: p.badge, name: p.name });
+      });
+    } catch (err) {
+      console.warn('The CRM ' + type + ' report could not be read for the payroll register: ' + (err && err.message || err));
+    }
+  }
+  return { byEid, eidOfBadge };
+}
+async function registersOfWeek(week) {
+  const [files] = await bucket.getFiles({ prefix: REGISTER_DIR + '/' + week + '/' });
+  const out = [];
+  for (const f of files) {
+    if (!/\.json$/.test(f.name)) continue;
+    const reg = await readJsonFile(f.name);
+    if (reg && Array.isArray(reg.rows)) out.push(reg);
+  }
+  return out.sort((a, b) => String(a.branch).localeCompare(String(b.branch)));
+}
+async function registerComparison(week, registers) {
+  const period = await readJsonFile(PAYROLL_DIR + '/' + week + '.json');
+  const snaps = Array.isArray(period.snapshots) ? period.snapshots : [];
+  const latest = snaps.length ? snaps[snaps.length - 1] : null;
+  const beeRows = latest && Array.isArray(latest.rows) ? latest.rows : [];
+  const crm = await crmPeopleByEid();
+  const snapshot = await readJsonFile(SNAPSHOT_PATH);
+  const marketOfBadge = new Map();
+  (Array.isArray(snapshot.records) ? snapshot.records : []).forEach(r => {
+    if (r && r.badge && r.market) marketOfBadge.set(String(r.badge), r.market);
+  });
+  const result = Payroll.reconcileRegisters({
+    registers: registers,
+    beeRows: beeRows,
+    eidOfBadge: badge => crm.eidOfBadge.get(String(badge)) || '',
+    personOfEid: eid => {
+      const p = crm.byEid.get(String(eid));
+      return p ? { badge: p.badge, name: p.name, market: marketOfBadge.get(p.badge) || '' } : null;
+    }
+  });
+  result.beeline = latest ? { takenAt: latest.takenAt || '', people: beeRows.length } : null;
+  if (!latest) result.summary.note = 'No Beeline hours have arrived for this week yet, so nothing could be compared.';
+  return result;
+}
+async function handlePayrollRegister(req, res) {
+  setKvCors(res);
+  if (req.method === 'OPTIONS') { res.status(204).send(''); return; }
+  if (req.method === 'GET') {
+    const actor = await requireUser(req, res, 'view');
+    if (!actor) return;
+    res.set('Cache-Control', 'no-cache, max-age=0');
+    const week = dateKeyOf(req.query.week);
+    if (!week) {
+      const [files] = await bucket.getFiles({ prefix: REGISTER_DIR + '/' });
+      const weeks = Array.from(new Set(files.map(f => f.name.split('/')[2]).filter(k => dateKeyOf(k)))).sort();
+      res.status(200).json({ ok: true, weeks: weeks }); return;
+    }
+    const registers = await registersOfWeek(week);
+    const about = registers.map(r => ({ branch: r.branch, branchName: r.branchName, checkDate: r.checkDate,
+      ranAt: r.ranAt, receivedAt: r.receivedAt, fileName: r.fileName, people: r.people, hours: r.hours }));
+    if (!registers.length) { res.status(200).json({ ok: true, week: week, registers: [], lines: [], summary: null }); return; }
+    const result = await registerComparison(week, registers);
+    let lines = result.lines;
+    if (MarketAccess.hasRestriction(actor)) {
+      lines = MarketAccess.filterRecords(actor, 'payroll', lines, await datedMarketContext());
+    }
+    res.status(200).json({ ok: true, week: week, registers: about, beeline: result.beeline,
+      summary: MarketAccess.hasRestriction(actor) ? null : result.summary, lines: lines });
+    return;
+  }
+  if (req.method !== 'POST') { res.status(405).json({ ok: false, error: 'Method not allowed' }); return; }
+  if (!hasSyncKey(req, 'payroll register')) { res.status(401).json({ ok: false, error: 'Unauthorized' }); return; }
+  const body = req.body || {};
+  const b64 = String(body.fileBase64 || body.file || '');
+  if (!b64) { res.status(400).json({ ok: false, error: 'Missing fileBase64' }); return; }
+  const fileName = String(body.fileName || '').slice(0, 200);
+  const buffer = flowAttachment(b64);
+  let aoa;
+  try {
+    const wb = isXlsxZip(buffer) ? XLSX.read(buffer, { type: 'buffer' })
+      : XLSX.read(buffer.toString('utf8'), { type: 'string', raw: true });
+    aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
+  } catch (err) {
+    res.status(400).json({ ok: false, fileName, error: 'The register could not be read: ' + err.message + '. Nothing was saved.' });
+    return;
+  }
+  const reg = Payroll.parseRegister(aoa, fileName);
+  if (!reg.rows.length || !reg.weekEnding || !reg.branch) {
+    res.status(400).json({ ok: false, fileName, warnings: reg.warnings,
+      error: (reg.warnings[0] || 'The register had no paid associates.') + ' Nothing was saved.' });
+    return;
+  }
+  const branchKey = reg.branch.replace(/[^0-9A-Za-z+_-]/g, '').slice(0, 40);
+  reg.receivedAt = new Date().toISOString();
+  await bucket.file(REGISTER_DIR + '/' + reg.weekEnding + '/' + branchKey + '.json').save(JSON.stringify(reg), {
+    contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
+  });
+  const result = await registerComparison(reg.weekEnding, await registersOfWeek(reg.weekEnding));
+  res.status(200).json({ ok: true, fileName, branch: reg.branch, branchName: reg.branchName,
+    weekEnding: reg.weekEnding, checkDate: reg.checkDate, ranAt: reg.ranAt, people: reg.people, hours: reg.hours,
+    summary: result.summary, warnings: reg.warnings });
+}
+
 /* ---------- the live PLX workbook ----------
    The browser cannot read SharePoint: it is a different origin and needs
    Microsoft 365 auth, and this tool has none. So Power Automate reads the
@@ -3281,7 +3408,11 @@ function parseToState(buffer, side) {
   return Core.buildState(aoa, side);
 }
 
-exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY, GEODIS_BRIDGE_KEY] }, async (req, res) => {
+/* 1 GiB, not the 256 MiB default: the daily 30-day timesheet report (every
+   GEODIS person-week for a month, parsed by SheetJS, plus the stored Beeline
+   export it is matched against) outgrew 256 MiB on 2026-12-09 and the instance
+   was killed mid-request on every retry, three mornings running. */
+exports.syncReport = onRequest({ region: 'us-central1', memory: '1GiB', secrets: [SYNC_KEY, GEODIS_BRIDGE_KEY] }, async (req, res) => {
   try {
     // Shared browser stores (notes + status overrides). Separate from the sync path.
     if (req.query.notes !== undefined) {
@@ -3299,6 +3430,7 @@ exports.syncReport = onRequest({ region: 'us-central1', secrets: [SYNC_KEY, GEOD
     if (req.query.discrepancyIntake !== undefined) { await handleDiscrepancyIntake(req, res); return; }
     if (req.query.payroll !== undefined) { await handlePayroll(req, res); return; }
     if (req.query.timesheets !== undefined) { await handleTimesheets(req, res); return; }
+    if (req.query.payrollRegister !== undefined) { await handlePayrollRegister(req, res); return; }
     if (req.query.signIn !== undefined) { await handleSignIn(req, res); return; }
     if (req.query.snapshot !== undefined) { await handleSnapshot(req, res); return; }
     if (req.query.plxUpload !== undefined) { await handlePlxUpload(req, res); return; }

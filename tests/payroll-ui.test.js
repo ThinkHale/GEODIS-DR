@@ -60,6 +60,19 @@ const periods = {
 };
 
 const posts = [];
+// What the server answers for a week with a register: invented people.
+const registerWeek = {
+  ok: true, week: '2026-12-06',
+  registers: [{ branch: '20062', branchName: 'Shorewood, IL', ranAt: '2026-12-09T17:20', people: 4, hours: 150 }],
+  beeline: { takenAt: '2026-12-11T12:00:00Z', people: 4 },
+  lines: [
+    { kind: 'unpaid', name: 'Cara Kim', badge: '777003', eid: '9000003', paid: 30, beeline: 38, diff: 8,
+      submittedAt: '2026-12-10T14:12', ranAt: '2026-12-09T17:20', addedAfterPayroll: true, branch: '20062', market: 'Chicago', via: 'eid' },
+    { kind: 'notPaid', name: 'Ida Moss', badge: '777009', eid: '', paid: 0, beeline: 24, diff: 24, branch: '', market: 'Chicago' },
+    { kind: 'overpaid', name: 'Dan Lopez', badge: '777004', eid: '9000004', paid: 48, beeline: 40, diff: -8, branch: '20062', market: 'Chicago', via: 'eid' },
+    { kind: 'match', name: 'Ava Reed', badge: '777001', eid: '9000001', paid: 40, beeline: 40, diff: 0, branch: '20062', market: 'Chicago', via: 'eid' }
+  ]
+};
 const dom = new JSDOM(`<!doctype html><html><body class="suite-active">
  <div id="suite-root"></div><header>h</header><main id="recon-main"><div id="tbody">R</div></main></body></html>`,
   { runScripts: 'outside-only', url: 'https://geodis.ebtools.pro/' });
@@ -83,6 +96,10 @@ w.fetch = (url, opt) => {
       periods[wk].closesAt = body.closesAt;
     }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+  }
+  if (u.indexOf('payrollRegister=1') !== -1) {
+    const rw = u.match(/week=([\d-]+)/);
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(rw ? registerWeek : { weeks: ['2026-12-06'] }) });
   }
   const wk = u.match(/payroll=1&week=([\d-]+)/);
   if (wk) return Promise.resolve({ ok: true, json: () => Promise.resolve({ period: periods[wk[1]] || {} }) });
@@ -112,7 +129,7 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
     /Hiring and pay/.test($('[data-nav="payroll"]').closest('.suite-nav-group').textContent));
   click($('[data-nav="payroll"]'));
   t('the page renders', d.body.textContent.indexOf('Hours changes and discrepancy tracking') !== -1);
-  t('two sections offered', $$('[data-payroll-tab]').length === 2);
+  t('three sections offered', $$('[data-payroll-tab]').length === 3);
   t('discrepancies open first', $('[data-payroll-tab="discrepancies"]').className.indexOf('primary') !== -1);
 
   console.log('— discrepancies —');
@@ -254,6 +271,26 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('a change after it is flagged', !!rowFor('Luz Grachen').querySelector('.cov-flag.bad'));
   t('one before it is not', !rowFor('Early Bird').querySelector('.cov-flag.bad'));
   t('and the count follows', $$('.metric-value')[0].textContent.trim() === '1');
+
+  console.log('— paid vs Beeline —');
+  click($('[data-payroll-tab="paid"]'));
+  await settle(80);
+  t('the week with a register is picked', $('#paid-week') && $('#paid-week').value === '2026-12-06');
+  t('the register is named, with when it ran', /20062/.test(d.body.textContent) && /ran 12\/9 5:20 PM/.test(d.body.textContent));
+  t('hours added after payroll are bannered', /Beeline hours submitted after payroll ran/.test(d.body.textContent));
+  t('the differences are listed, matches left out', !!rowFor('Cara Kim') && !!rowFor('Ida Moss') && !!rowFor('Dan Lopez') && !rowFor('Ava Reed'));
+  t('after payroll is flagged on the row', !!rowFor('Cara Kim').querySelector('.cov-flag.bad') && !rowFor('Dan Lopez').querySelector('.cov-flag.bad'));
+  t('not paid shows no paid hours', /—/.test(rowFor('Ida Moss').children[2].textContent));
+  const kind = $('#paid-kind');
+  kind.value = 'after';
+  kind.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle(20);
+  t('"added after payroll" narrows to them', !!rowFor('Cara Kim') && !rowFor('Dan Lopez') && !rowFor('Ida Moss'));
+  const kind2 = $('#paid-kind');   // the render replaced the first one
+  kind2.value = 'all';
+  kind2.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle(20);
+  t('"everyone" includes the matches', !!rowFor('Ava Reed'));
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

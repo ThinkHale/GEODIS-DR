@@ -1,0 +1,251 @@
+/* The weekly payroll register ("Payroll for branch NNNNN has completed") and
+   what it says about the week's Beeline hours. Core first, then the endpoint
+   run against the real source in functions/index.js. Every person is invented. */
+const fs = require('fs');
+const path = require('path');
+const XLSX = require('xlsx');
+const P = require('../payroll-core.js');
+const Core = require('../reconcile-core.js');
+const MarketAccess = require('../functions/market-access-core.js');
+
+let pass = 0, fail = 0;
+const t = (n, c) => { if (c) pass++; else { fail++; console.log('  FAIL: ' + n); } };
+
+const HEAD = ['PRM-COMPANY', 'PRS-NAME', 'PYM-PROCESS-LEVEL', 'PRS-NAME-2', 'PYM-DEPARTMENT', 'DPT-NAME',
+  'PYM-EMPLOYEE', 'EMP-FULL-NAME', 'PYM-CHECK-DATE', 'PCH-CHECK-NBR', 'PCH-CHECK-TYPE', 'PYW-HOURS-4',
+  'PYM-GROSS-PAY-4', 'PYD-DED-AMT-4', 'OTH-PYD-DED-AMT-4', 'PYM-NET-PAY-AMT-4', 'PYM-DEPARTMENT-2',
+  'PYW-HOURS-3', 'PYM-GROSS-PAY-3', 'PYD-DED-AMT-3', 'OTH-PYD-DED-AMT-3', 'PYM-NET-PAY-AMT-3',
+  'PYM-PROCESS-LEVEL-2', 'PYW-HOURS-2', 'PYM-GROSS-PAY-2', 'PYD-DED-AMT-2', 'OTH-PYD-DED-AMT-2',
+  'PYM-NET-PAY-AMT-2', 'PYW-HOURS', 'PYM-GROSS-PAY', 'PYD-DED-AMT', 'OTH-PYD-DED-AMT', 'PYM-NET-PAY-AMT'];
+const check = (branch, eid, name, hours, date) => {
+  const r = new Array(HEAD.length).fill('');
+  Object.assign(r, { 0: '1', 1: 'ESMI', 2: branch, 3: 'Test Branch, IL', 6: eid, 7: name, 8: date || '2026/12/11',
+    9: '1' + eid, 10: 'A', 11: String(hours), 12: '100.00' });
+  return r;
+};
+const subtotal = (branch, hours) => {
+  const r = new Array(HEAD.length).fill('');
+  r[0] = '1'; r[2] = branch; r[17] = String(hours);
+  return r;
+};
+const csvOf = rows => [HEAD].concat(rows).map(r => r.map(v => /[",]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v).join(',')).join('\r\n');
+const aoaOf = text => {
+  const wb = XLSX.read(text, { type: 'string', raw: true });
+  return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
+};
+
+console.log('— reading a register —');
+{
+  const reg = P.parseRegister(aoaOf(csvOf([
+    check('20062', '9000001', 'REED, AVA M.', 40),
+    check('20062', '9000002', 'ORTIZ JR, BEN', 32.5),
+    check('20062', '9000002', 'ORTIZ JR, BEN', 4),          // a second check, the same week
+    subtotal('20062', 76.5)
+  ])), 'pr142-1288-20261209172028.csv');
+  t('one row per person, checks added up', reg.rows.length === 2 && reg.rows[1].hours === 36.5 && reg.rows[1].checks === 2);
+  t('subtotal rows are not people', !reg.rows.some(r => !r.eid));
+  t('the branch is the process level', reg.branch === '20062' && reg.branchName === 'Test Branch, IL');
+  t('the check date reads YYYY/MM/DD', reg.checkDate === '2026-12-11');
+  t('a Friday check pays the week ending the Sunday before', reg.weekEnding === '2026-12-06');
+  t('the file name says when payroll ran', reg.ranAt === '2026-12-09T17:20');
+  t('totals', reg.people === 2 && reg.hours === 76.5);
+  t('no pay is kept', !('gross' in reg.rows[0]) && JSON.stringify(reg).indexOf('100.00') === -1);
+}
+t('a Sunday check pays the week before it', P.weekEndingBefore('2026-12-13') === '2026-12-06');
+t('a file name without a stamp gives no run time', P.ranAtOfFileName('register.csv') === '');
+t('a timesheet report is not a register',
+  /not a payroll register/.test(P.parseRegister([['First Name', 'Last Name', 'Units']], 'x.csv').warnings[0]));
+
+console.log('— names, only when the number cannot place someone —');
+t('suffix and initial dropped', P.registerNameKeys('ORTIZ JR, BEN A.').indexOf('ortiz|ben') !== -1);
+t('either word of a two-word surname', P.registerNameKeys('MENESES ARIAS, KEVIN').indexOf('arias|kevin') !== -1);
+t('Beeline is first word and last word', P.beelineNameKey('Kevin Arias') === 'arias|kevin');
+
+console.log('— paid vs Beeline —');
+{
+  const reg = {
+    branch: '20062', ranAt: '2026-12-09T17:20',
+    rows: [
+      { eid: 'E1', name: 'REED, AVA', hours: 40, branch: '20062' },        // matches
+      { eid: 'E2', name: 'ORTIZ, BEN', hours: 30, branch: '20062' },       // Beeline has 34, added before payroll
+      { eid: 'E3', name: 'KIM, CARA', hours: 30, branch: '20062' },        // Beeline has 38, added after payroll
+      { eid: 'E4', name: 'LOPEZ, DAN', hours: 48, branch: '20062' },       // paid 8 more (PTO)
+      { eid: 'E5', name: 'WU, EVE', hours: 20, branch: '20062' },          // GEODIS, no Beeline hours
+      { eid: 'E6', name: 'STONE, FAY', hours: 25, branch: '20062' },       // another client's associate
+      { eid: 'E7', name: 'NAVARRO, GIL R.', hours: 36, branch: '20062' },  // found by name
+      { eid: 'E8', name: 'PARK, HAL', hours: 40.01, branch: '20062' }      // a hundredth off: rounding
+    ]
+  };
+  const bee = [
+    { badge: 'B1', name: 'Ava Reed', hours: 40, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+    { badge: 'B2', name: 'Ben Ortiz', hours: 34, market: 'Chicago', submittedAt: '2026-12-08T09:00' },
+    { badge: 'B3', name: 'Cara Kim', hours: 30, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+    { badge: 'B3b', name: 'Cara Kim', hours: 8, market: 'Chicago', submittedAt: '2026-12-10T14:12' },
+    { badge: 'B4', name: 'Dan Lopez', hours: 40, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+    { badge: 'B7', name: 'Gil Navarro', hours: 36, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+    { badge: 'B8', name: 'Hal Park', hours: 40, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+    { badge: 'B9', name: 'Ida Moss', hours: 24, market: 'Chicago', submittedAt: '2026-12-07T06:00' },   // on no register
+    { badge: 'B10', name: 'Jon Fry', hours: 30, market: 'Indy', submittedAt: '2026-12-07T06:00' }       // not this branch's market
+  ];
+  const eids = { B1: 'E1', B2: 'E2', B3: 'E3', B3b: 'E3', B4: 'E4', B8: 'E8', B9: 'E9', B10: 'E10' };
+  const crm = { E1: 1, E2: 1, E3: 1, E4: 1, E5: { badge: 'B5', name: 'Eve Wu', market: 'Chicago' }, E8: 1, E9: 1, E10: 1 };
+  const out = P.reconcileRegisters({
+    registers: [reg], beeRows: bee,
+    eidOfBadge: b => eids[b] || '',
+    personOfEid: e => (crm[e] && typeof crm[e] === 'object' ? crm[e] : crm[e] ? { badge: '', name: '' } : null)
+  });
+  const by = e => out.lines.filter(l => l.eid === e)[0] || out.lines.filter(l => l.badge === e)[0];
+  t('equal hours match', by('E1').kind === 'match');
+  t('a hundredth off is rounding, not a difference', by('E8').kind === 'match');
+  t('Beeline above paid', by('E2').kind === 'unpaid' && by('E2').diff === 4 && !by('E2').addedAfterPayroll);
+  t('two assignments in a week are one person', by('E3').beeline === 38 && by('E3').diff === 8);
+  t('submitted after the register ran: added after payroll', by('E3').addedAfterPayroll === true);
+  t('paid above Beeline', by('E4').kind === 'overpaid' && by('E4').diff === -8);
+  t('a GEODIS associate paid with no Beeline hours', by('E5').kind === 'notBilled' && by('E5').badge === 'B5' && by('E5').paid === 20);
+  t('another client\'s associate is counted and left out', !by('E6') && out.summary.otherClients === 1);
+  t('no employee number: matched by a unique name', by('E7').kind === 'match' && by('E7').via === 'name');
+  t('in this branch\'s market and on no register', by('B9').kind === 'notPaid' && by('B9').beeline === 24);
+  t('another market is not this register\'s business', !by('B10'));
+  t('the markets come from who matched', out.summary.markets.join() === 'Chicago');
+  t('added-after-payroll sorts first', out.lines[0].eid === 'E3');
+  t('summary', out.summary.unpaid === 2 && out.summary.unpaidHours === 12 && out.summary.addedAfterPayroll === 1 &&
+    out.summary.overpaid === 1 && out.summary.notPaid === 1 && out.summary.notBilled === 1 && out.summary.match === 3);
+}
+{
+  // Two people of the same name are not guessed at.
+  const out = P.reconcileRegisters({
+    registers: [{ branch: '1', rows: [{ eid: 'X1', name: 'REED, AVA', hours: 40 }] }],
+    beeRows: [{ badge: 'Q1', name: 'Ava Reed', hours: 40, market: 'Chicago' }, { badge: 'Q2', name: 'Ava Reed', hours: 30, market: 'Chicago' }],
+    personOfEid: () => ({ badge: '', name: '' })
+  });
+  t('an ambiguous name is not matched', !out.lines.some(l => l.via === 'name'));
+}
+{
+  // Two branches paying the same week add up; a person on both is one person.
+  const out = P.reconcileRegisters({
+    registers: [{ branch: '20062', ranAt: '2026-12-09T17:20', rows: [{ eid: 'E1', name: 'REED, AVA', hours: 30, branch: '20062' }] },
+                { branch: '20078', ranAt: '2026-12-09T11:12', rows: [{ eid: 'E1', name: 'REED, AVA', hours: 10, branch: '20078' }] }],
+    beeRows: [{ badge: 'B1', name: 'Ava Reed', hours: 40, market: 'Chicago' }],
+    eidOfBadge: () => 'E1'
+  });
+  t('two registers for one week are added together', out.lines[0].kind === 'match' && out.lines[0].paid === 40);
+}
+
+console.log('— through the endpoint —');
+(async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'functions', 'index.js'), 'utf8');
+  const cut = (a, b) => {
+    const i = src.indexOf(a), j = src.indexOf(b, i);
+    if (i === -1 || j === -1) throw new Error('marker missing: ' + (i === -1 ? a : b));
+    return src.slice(i, j);
+  };
+  const code = [
+    cut('const RAW_PATH = {', 'const NOTES_ORIGIN'),
+    cut('/* Power Automate represents a binary action output', '/* ---------- shared, badge-keyed stores'),
+    cut('async function readRawFile(', '/* ---------- shared, badge-keyed stores'),
+    cut('async function readJsonFile(', 'async function handleCollection('),
+    cut('function dateKeyOf', '/* GET  ?schedule=1'),
+    cut('/* ---------- the weekly payroll register ----------', '/* ---------- the live PLX workbook'),
+    cut('function parseToState(', 'exports.syncReport')
+  ].join('\n');
+  const { makeAuth, reqGet } = require('./fn-auth.js');
+  const auth = makeAuth();
+  let files = {};
+  const bucket = {
+    file: p => ({
+      save: async b => { files[p] = b; },
+      download: async () => {
+        if (files[p] === undefined) { const e = new Error('not found'); e.code = 404; throw e; }
+        return [Buffer.isBuffer(files[p]) ? files[p] : Buffer.from(String(files[p]))];
+      }
+    }),
+    getFiles: async ({ prefix }) => [Object.keys(files).filter(k => k.startsWith(prefix)).map(name => ({ name }))]
+  };
+  const KEY = 'k';
+  const quiet = Object.assign({}, console, { warn() {}, log() {} });
+  const built = new Function('bucket', 'NOTES_ORIGIN', 'SYNC_KEY', 'XLSX', 'Core', 'Payroll', 'MarketAccess', 'Buffer',
+    'console', 'requireUser',
+    code + '\nreturn { handlePayrollRegister, REGISTER_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH };')(
+    bucket, 'https://geodis.ebtools.pro', { value: () => KEY }, XLSX, Core, P, MarketAccess, Buffer, quiet, auth.requireUser);
+  const { handlePayrollRegister, REGISTER_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH } = built;
+  const mkRes = () => { const r = { code: null, body: null, set() { return r; }, status(c) { r.code = c; return r; },
+    json(b) { r.body = b; return r; }, send(b) { r.body = b; return r; } }; return r; };
+  const post = async (text, name, key) => {
+    const res = mkRes();
+    await handlePayrollRegister({ method: 'POST', query: { payrollRegister: '1' },
+      body: { fileBase64: Buffer.from(text).toString('base64'), fileName: name },
+      get: h => (h === 'x-sync-key' ? (key === undefined ? KEY : key) : '') }, res);
+    return res;
+  };
+  const get = async (query, hdrs) => {
+    const res = mkRes();
+    await handlePayrollRegister({ method: 'GET', query: Object.assign({ payrollRegister: '1' }, query || {}), body: {},
+      get: reqGet(Object.assign({ authorization: 'Bearer test-token' }, hdrs || {})) }, res);
+    return res;
+  };
+
+  // CRM actives, the week's Beeline pull, and the roster snapshot.
+  const crmBook = rows => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Assignment Number', 'Employee Number', 'First Name', 'Last Name', 'Badge Number', 'Start Date']].concat(rows)), 'Sheet1');
+    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  };
+  files[RAW_PATH.crm] = crmBook([['A-1', '9000001', 'Ava', 'Reed', '215001', '2026-01-05'], ['A-2', '9000002', 'Ben', 'Ortiz', '215002', '2026-01-05'],
+    ['A-3', '9000003', 'Cara', 'Kim', '215003', '2026-01-05'], ['A-4', '9000004', 'Dan', 'Lopez', '215004', '2026-01-05']]);
+  files[SNAPSHOT_PATH] = JSON.stringify({ records: ['215001', '215002', '215003', '215004'].map(b => ({ badge: b, market: 'Chicago' })) });
+  files[PAYROLL_DIR + '/2026-12-06.json'] = JSON.stringify({ weekEnding: '2026-12-06', snapshots: [
+    { takenAt: '2026-12-10T12:00:00Z', rows: [
+      { badge: '215001', name: 'Ava Reed', hours: 40, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+      { badge: '215002', name: 'Ben Ortiz', hours: 36, market: 'Chicago', submittedAt: '2026-12-10T08:00' },
+      { badge: '215003', name: 'Cara Kim', hours: 32, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+      { badge: '215004', name: 'Dan Lopez', hours: 20, market: 'Chicago', submittedAt: '2026-12-07T06:00' }
+    ] }] });
+
+  const reg20062 = csvOf([check('20062', '9000001', 'REED, AVA', 40), check('20062', '9000002', 'ORTIZ, BEN', 32),
+    check('20062', '9000003', 'KIM, CARA', 32), check('20062', '7777777', 'OTHER, CLIENT', 40), subtotal('20062', 144)]);
+
+  t('no key, no write', (await post(reg20062, 'pr142-1-20261209172028.csv', '')).code === 401 &&
+    !Object.keys(files).some(k => k.startsWith(REGISTER_DIR)));
+  let r = await post('First Name,Last Name,Units\r\nAva,Reed,40', 'timesheets.csv');
+  t('a file that is not a register is refused and nothing saved', r.code === 400 && /not a payroll register/.test(r.body.error) &&
+    !Object.keys(files).some(k => k.startsWith(REGISTER_DIR)));
+
+  r = await post(reg20062, 'pr142-1288-20261209172028.csv');
+  t('a register is accepted', r.code === 200 && r.body.branch === '20062' && r.body.weekEnding === '2026-12-06' && r.body.people === 4);
+  t('stored by week and branch', !!files[REGISTER_DIR + '/2026-12-06/20062.json']);
+  t('the post answers with the comparison', r.body.summary.match === 2 && r.body.summary.unpaid === 1 && r.body.summary.addedAfterPayroll === 1);
+  t('Dan, on no register, is not paid', r.body.summary.notPaid === 1 && r.body.summary.otherClients === 1);
+
+  // A second branch for the same week adds to the first.
+  r = await post(csvOf([check('20078', '9000004', 'LOPEZ, DAN', 20)]), 'pr142-1163-20261209111219.csv');
+  t('a second branch is stored beside the first', !!files[REGISTER_DIR + '/2026-12-06/20078.json'] && !!files[REGISTER_DIR + '/2026-12-06/20062.json']);
+  t('and Dan is now paid', r.body.summary.notPaid === 0 && r.body.summary.match === 3);
+
+  // Re-sent, the branch is replaced rather than doubled.
+  r = await post(reg20062, 'pr142-1288-20261209172028.csv');
+  t('a re-sent register replaces its own branch', r.body.summary.match === 3 && r.body.summary.unpaid === 1);
+
+  // The browser.
+  let g = await get({}, { authorization: '' });
+  t('reading needs an account', g.code === 401);
+  g = await get({});
+  t('the weeks that have a register', g.code === 200 && g.body.weeks.join() === '2026-12-06');
+  g = await get({ week: '2026-12-06' });
+  t('a week: both registers and every line', g.body.registers.length === 2 && g.body.lines.length === 4);
+  t('Ben\'s hours went in after payroll ran', g.body.lines[0].badge === '215002' && g.body.lines[0].addedAfterPayroll);
+  t('which Beeline pull was compared', g.body.beeline.takenAt === '2026-12-10T12:00:00Z');
+  g = await get({ week: '2026-11-29' });
+  t('a week with no register is empty, not an error', g.code === 200 && g.body.registers.length === 0);
+
+  // Later Beeline pulls change the answer without the register being re-sent.
+  const p = JSON.parse(files[PAYROLL_DIR + '/2026-12-06.json']);
+  p.snapshots.push({ takenAt: '2026-12-11T12:00:00Z', rows: p.snapshots[0].rows.map(x => Object.assign({}, x,
+    x.badge === '215001' ? { hours: 44, submittedAt: '2026-12-11T07:00' } : {})) });
+  files[PAYROLL_DIR + '/2026-12-06.json'] = JSON.stringify(p);
+  g = await get({ week: '2026-12-06' });
+  t('the next Beeline pull is compared on the next read',
+    g.body.lines.filter(l => l.badge === '215001')[0].kind === 'unpaid' && g.body.summary.addedAfterPayroll === 2);
+
+  console.log('\n' + pass + ' passed, ' + fail + ' failed');
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.log('  FAIL: threw ' + (e && e.stack || e)); process.exit(1); });

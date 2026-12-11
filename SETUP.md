@@ -427,6 +427,14 @@ target the **same** folder.
 **Trigger:** *When a new email arrives (V3)* — Folder: `Beeline Reqs`,
 **Only with attachments: Yes**, Include Attachments: **Yes**.
 
+In the trigger's **Settings**, set **Concurrency control** to **On** with a
+**Degree of parallelism** of **1**. Both reports arrive at the same minute, and
+each one rewrites the shared `reqs/sync.json`. If the two runs reach the
+endpoint together, the second write erases the first one's date. That happened
+on 2026-12-11: Candidate Status landed, but the suite still said it was from
+Dec 7. With a limit of 1, the second email's run waits for the first to finish.
+Power Automate does not let this setting be turned off again afterwards.
+
 **Action:** *Apply to each* over `triggerOutputs()?['body/attachments']`, with a
 **Condition** inside it and the **HTTP** action in the condition's *If yes* branch.
 Looping matters: if a morning's mail ever carries both reports on one message,
@@ -461,14 +469,17 @@ actually compared, which names the cause immediately.
 
 ```json
 {
-  "fileBase64": "@{items('Apply_to_each')?['contentBytes']}",
+  "fileBase64": "@{base64(items('Apply_to_each')?['contentBytes'])}",
   "fileName":   "@{items('Apply_to_each')?['name']}"
 }
 ```
 
-`contentBytes` comes back in whichever shape your connector produces — raw
-base64, base64-of-base64, or a `{"$content-type":…,"$content":…}` envelope. The
-endpoint takes all three, so there is nothing to get right here.
+Keep the `base64()`. Without it this connector sends the attachment as raw file
+content. A `.csv` survives that, because it is text, but an `.xlsx` is corrupted
+on the way, and the endpoint refuses it with a 400 that names this fix. That is
+how Candidate Status per Req went quiet from Dec 8 while Open Reqs kept
+landing. The endpoint decodes whatever `base64()` produces, including
+base64-of-base64 and a `{"$content-type":…,"$content":…}` envelope.
 
 ### 3. What it does with each file
 
@@ -513,6 +524,103 @@ curl -s -X POST "https://syncreport-eusvh7xq5q-uc.a.run.app/?reqSync=1" \
 
 The manual **Add an export by hand** panel stays exactly as it is, for a report
 that did not arrive or an off-cycle pull.
+
+## The payroll register: what payroll actually paid
+
+Each week, usually Wednesday evening, PLX payroll emails each branch a
+confirmation, "Payroll for branch 20062 has completed", with the register
+attached (`pr142-<n>-<YYYYMMDDHHMMSS>.csv`, one row per check). It is the
+record of what was **paid**, so it is the source for telling whether Beeline
+hours were added after payroll closed. **Payroll › Paid vs Beeline** compares
+it with the latest Beeline 30-day timesheet pull for the same week.
+
+### What is read
+
+- **PYM-EMPLOYEE** is the EID. It reaches a badge through the CRM: the actives
+  file and the ends report, so a person who has ended still matches.
+- **PYW-HOURS-4** is the hours, summed per person, since one person can have
+  more than one check.
+- **PYM-CHECK-DATE** is a Friday. The week paid is the one ending the Sunday
+  before it.
+- **PYM-PROCESS-LEVEL** / **PRS-NAME-2** is the branch.
+- The time stamp in the **file name** is when payroll ran (Central). A Beeline
+  row submitted after it is flagged *added after payroll*.
+
+Subtotal rows, which have no employee, are skipped. Pay amounts are **not
+stored**: only EID, name, hours and check count are kept.
+
+When the EID cannot be matched, a person can still be matched by name, but
+only when the name is unique on both sides. Differences of 0.05 hours or less
+count as a match: the register and Beeline round differently.
+
+Each person lands in one of these groups:
+
+| Group | Meaning |
+|---|---|
+| Matches | paid hours = Beeline hours |
+| Beeline above paid | Beeline has more hours than were paid; *after payroll* if submitted after the run |
+| Paid above Beeline | more was paid than Beeline shows (usually PTO or holiday pay) |
+| In Beeline, not paid | in a market these registers pay, but on no register this week |
+| Paid, not in Beeline | a GEODIS associate who was paid, with no Beeline hours |
+
+Associates on other clients are counted but not listed.
+
+### The flows
+
+All three flows are built and turned on (2026-12-11). Each one is a Save As
+of **Req Activity - GEODIS**: it loops over the attachments, keeps
+`.csv`/`.xlsx`, and posts each one.
+
+| Flow | Trigger folder | Subject Filter |
+|---|---|---|
+| **Payroll Register 20062 - GEODIS** (Bolingbrook/Chicago) | Inbox › Automations › **20062 Payroll** | `Payroll for branch 20062` |
+| **Payroll Register 20078 - GEODIS** (Shorewood, IL; Chicago associates) | Inbox › Automations › **20062 Payroll** | `Payroll for branch 20078` |
+| **Payroll Register 30080 - GEODIS** (Granite City/Edwardsville) | **Edwardsville** | `Payroll for branch 30080` |
+
+Both Chicago branches use the one folder, and the subject decides which flow
+picks up an email. The Outlook rule that moves the 20078 email must move it
+into **20062 Payroll**. Without the filters, each Chicago flow would also post
+the other branch's file.
+
+The Subject Filter is a substring match, so a forwarded "FW:" subject still
+fires.
+
+The HTTP step is `POST https://syncreport-eusvh7xq5q-uc.a.run.app/?payrollRegister=1`
+with the usual `x-sync-key` header and this body:
+
+```json
+{
+  "fileBase64": "@{base64(items('Apply_to_each')?['contentBytes'])}",
+  "fileName": "@{items('Apply_to_each')?['name']}"
+}
+```
+
+`base64()` is required here too: without it the attachment arrives as raw
+bytes and is read wrong. The **file name must be sent**, because the payroll
+run time is read from it.
+
+Each register is stored at `payroll/registers/<week ending>/<branch>.json`.
+Posting the same branch and week again replaces it. A file with no paid rows,
+no check date or no branch is refused with a 400, and nothing is saved. The
+response carries `weekEnding`, `people`, `hours`, the comparison `summary` and
+any `warnings`.
+
+**Why 20078.** Branch 20078 (Shorewood, IL) pays some Chicago GEODIS
+associates: 33 in the week ending 2026-12-06. Without its register, those
+people show as *In Beeline, not paid*. Another branch found doing the same
+needs a fourth copy of the flow, with its own Subject Filter.
+
+### Check it
+
+To test without waiting for Wednesday, post a saved register:
+
+```sh
+python3 -c "import base64,json,sys;print(json.dumps({'fileBase64':base64.b64encode(open(sys.argv[1],'rb').read()).decode(),'fileName':sys.argv[1].split('/')[-1]}))" \
+  pr142-1234-20261209183000.csv > /tmp/reg.json
+curl -s -X POST "https://syncreport-eusvh7xq5q-uc.a.run.app/?payrollRegister=1" \
+  -H "x-sync-key: $SYNC_KEY" -H 'Content-Type: application/json' \
+  --data @/tmp/reg.json | python3 -m json.tool
+```
 
 ## Automating the Chicago PLX workbook by email
 
@@ -702,7 +810,7 @@ credentials and bypasses these rules entirely; the browser gets the snapshot fro
 The Power Automate flows authenticate with `x-sync-key`, not with an account, and
 none of them changed. Those are the report-email pushes (`?reqSync=1`,
 `?ptoIntake=1`, `?attendanceImport=1`, `?discrepancyIntake=1`, `?payroll=1` with
-`rows`, `?timesheets=1`, `?plx=1`, `?ilPto=1`) and the original `?type=beeline|crm|ends|rcended` upload.
+`rows`, `?timesheets=1`, `?payrollRegister=1`, `?plx=1`, `?ilPto=1`) and the original `?type=beeline|crm|ends|rcended` upload.
 If a flow starts failing after this change, the sync key is the thing to check —
 not the accounts.
 

@@ -928,6 +928,16 @@
       API + '?payroll=1&week=' + encodeURIComponent(week),
       function (d) { return d.period || {}; });
   }
+  /* The weekly payroll registers and what they say about Beeline: computed by
+     the server on every read, so it always reflects the latest Beeline pull. */
+  function loadPayrollRegisterWeeks() {
+    return getJsonSource('payrollRegisterWeeks', API + '?payrollRegister=1', function (d) { return d.weeks || []; });
+  }
+  function loadPayrollRegister(week) {
+    return getJsonSource('payrollRegister:' + week,
+      API + '?payrollRegister=1&week=' + encodeURIComponent(week),
+      function (d) { return d; });
+  }
   function savePayrollClose(week, closesAt) {
     return post('payroll=1&week=' + encodeURIComponent(week), { closesAt: closesAt });
   }
@@ -1019,6 +1029,8 @@
     downloadPlxUpload: downloadPlxUpload,
     loadPayrollPeriods: loadPayrollPeriods,
     loadPayrollPeriod: loadPayrollPeriod,
+    loadPayrollRegisterWeeks: loadPayrollRegisterWeeks,
+    loadPayrollRegister: loadPayrollRegister,
     savePayrollClose: savePayrollClose,
     savePayrollReview: savePayrollReview,
     loadOpenHourChanges: loadOpenHourChanges,

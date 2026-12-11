@@ -41,6 +41,7 @@ const SUITES = [
   { file: 'tasks.test.js', name: 'standing tasks: the queue and its clock', dom: false },
   { file: 'payroll-endpoint.test.js', name: 'payroll endpoints (functions/index.js)', dom: false },
   { file: 'timesheets.test.js', name: 'the daily 30-day timesheet report + hours changed after close', dom: false },
+  { file: 'payroll-register.test.js', name: 'the weekly payroll register vs Beeline hours', dom: false },
   { file: 'pto-override.test.js', name: 'approved PTO clears an infraction', dom: false },
   { file: 'attendance-balance-policy.test.js', name: 'balances are never excused; policy bands + rolling window', dom: false },
   { file: 'transition-pto.test.js', name: 'transition PTO allocation', dom: false },

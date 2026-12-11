@@ -55,8 +55,9 @@
   function parseDate(v) {
     var s = String(v == null ? '' : v).trim();
     if (!s) return '';
-    var iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (iso) return iso[1] + '-' + iso[2] + '-' + iso[3];
+    // 2026-12-11, and the payroll register's 2026/12/11.
+    var iso = s.match(/^(\d{4})([-\/])(\d{2})\2(\d{2})/);
+    if (iso) return iso[1] + '-' + iso[3] + '-' + iso[4];
     var mdy = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
     if (mdy) {
       var yr = Number(mdy[3]);
@@ -547,6 +548,272 @@
     return { subject: subject, text: text, html: html, count: changes.length, people: people, net: net };
   }
 
+  /* ---------- the weekly payroll register ----------
+     "Payroll for branch NNNNN has completed" carries the Consolidated Payroll
+     Register as a CSV, one row per check:
+
+       PRM-COMPANY | PRS-NAME | PYM-PROCESS-LEVEL | PRS-NAME-2 | ... |
+       PYM-EMPLOYEE | EMP-FULL-NAME | PYM-CHECK-DATE | PCH-CHECK-NBR |
+       PCH-CHECK-TYPE | PYW-HOURS-4 | PYM-GROSS-PAY-4 | ...
+
+     PYM-EMPLOYEE is the Employbridge employee number, the same value as CRM's
+     "Employee Number", so a register reaches a badge through CRM and never has
+     to trust a name. PYW-HOURS-4 is the hours on that check. The -3/-2/plain
+     columns are the branch and company subtotals, on rows with no employee.
+
+     This is what was actually PAID, which is why it settles what the Beeline
+     pulls can only guess at. The file name is pr142-<n>-<YYYYMMDDHHMMSS>.csv,
+     the moment the register ran, which is when payroll closed for that branch.
+     A check is dated the Friday after the week it pays, so the week ending is
+     the Sunday before the check date.
+
+     Only hours are kept. Pay and deductions are in the file but are not needed
+     to reconcile hours, and are not worth holding. */
+  function weekEndingBefore(iso) {
+    var d = dayNum(iso);
+    if (d === null) return '';
+    var dow = new Date(d * 86400000).getUTCDay();
+    return addDays(iso, -(dow === 0 ? 7 : dow));
+  }
+  function ranAtOfFileName(name) {
+    var m = /(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?=\D*$)/.exec(String(name || ''));
+    if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31 || +m[4] > 23) return '';
+    return m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5];
+  }
+  function parseRegister(aoa, fileName) {
+    aoa = Array.isArray(aoa) ? aoa : [];
+    var warnings = [];
+    var headerRow = -1;
+    for (var i = 0; i < Math.min(aoa.length, 10) && headerRow === -1; i++) {
+      var row = aoa[i] || [];
+      if (row.some(function (h) { return headerIs(h, /^pym-employee$/i); }) &&
+          row.some(function (h) { return headerIs(h, /^pyw-hours-4$/i); })) headerRow = i;
+    }
+    if (headerRow === -1) {
+      return { rows: [], warnings: ['This is not a payroll register: it has no PYM-EMPLOYEE and PYW-HOURS-4 columns.'] };
+    }
+    var head = aoa[headerRow];
+    var col = function (re) { for (var c = 0; c < head.length; c++) if (headerIs(head[c], re)) return c; return -1; };
+    var C = { emp: col(/^pym-employee$/i), name: col(/^emp-full-name$/i), hours: col(/^pyw-hours-4$/i),
+      check: col(/^pym-check-date$/i), level: col(/^pym-process-level$/i), levelName: col(/^prs-name-2$/i) };
+    var people = new Map(), levels = {}, checkDates = {}, skipped = 0;
+    aoa.slice(headerRow + 1).forEach(function (r) {
+      if (!r) return;
+      var cell = function (c) { return c >= 0 && r[c] != null ? String(r[c]).trim() : ''; };
+      var eid = cell(C.emp).replace(/\.0+$/, '');
+      if (!eid) return;                                // a subtotal row
+      var hours = Number(cell(C.hours).replace(/,/g, ''));
+      if (!isFinite(hours)) { skipped++; return; }
+      var level = cell(C.level);
+      if (level) levels[level] = cell(C.levelName) || levels[level] || '';
+      var check = parseDate(cell(C.check));
+      if (check) checkDates[check] = (checkDates[check] || 0) + 1;
+      var p = people.get(eid);
+      if (!p) { p = { eid: eid, name: cell(C.name), hours: 0, checks: 0, branch: level }; people.set(eid, p); }
+      p.hours += hours;
+      p.checks++;
+    });
+    var rows = [];
+    people.forEach(function (p) { p.hours = round2(p.hours); rows.push(p); });
+    var checkDate = Object.keys(checkDates).sort(function (a, b) { return checkDates[b] - checkDates[a]; })[0] || '';
+    if (Object.keys(checkDates).length > 1) {
+      warnings.push('The register has more than one check date; the week was taken from ' + checkDate + ', the most common.');
+    }
+    if (!checkDate) warnings.push('No check date could be read, so the week this register pays is unknown.');
+    if (skipped) warnings.push(skipped + ' check row(s) had unreadable hours and were left out.');
+    var branches = Object.keys(levels).sort();
+    var total = 0;
+    rows.forEach(function (r) { total += r.hours; });
+    return {
+      branch: branches.join('+'),
+      branchName: branches.map(function (b) { return levels[b]; }).filter(Boolean).join(', '),
+      checkDate: checkDate,
+      weekEnding: checkDate ? weekEndingBefore(checkDate) : '',
+      ranAt: ranAtOfFileName(fileName),
+      fileName: String(fileName || ''),
+      rows: rows,
+      people: rows.length,
+      hours: round2(total),
+      warnings: warnings
+    };
+  }
+
+  /* A second spelling of a name, only for somebody the employee number could
+     not place. Payroll writes "ABADURA SR, HAFIZ S." and Beeline "Hafiz
+     Abadura": suffixes and initials go, and any word of a two-word surname may
+     be the one the other system kept. Every candidate key is "last|first". */
+  var NAME_SUFFIX = /^(jr|sr|ii|iii|iv|v)$/;
+  function words(s) {
+    return String(s == null ? '' : s).toLowerCase().normalize('NFKD').replace(/[^a-z\s-]/g, '')
+      .split(/[\s-]+/).filter(function (w) { return w && !NAME_SUFFIX.test(w); });
+  }
+  function registerNameKeys(full) {
+    var parts = String(full || '').split(',');
+    var lasts = words(parts[0]), first = words(parts.slice(1).join(' ')).filter(function (w) { return w.length > 1; })[0];
+    if (!first) return [];
+    var keys = lasts.map(function (l) { return l + '|' + first; });
+    if (lasts.length > 1) keys.push(lasts.join('') + '|' + first);
+    return keys;
+  }
+  function beelineNameKey(full) {
+    var w = words(full).filter(function (x) { return x.length > 1; });
+    return w.length >= 2 ? w[w.length - 1] + '|' + w[0] : '';
+  }
+
+  /* ---------- paid vs Beeline, one week ----------
+     input: {
+       registers: [parseRegister() results for the same week],
+       beeRows:   the week's latest Beeline pull, [{ badge, name, hours, market, submittedAt, location, key }],
+       eidOfBadge(badge) -> employee number or '',
+       personOfEid(eid)  -> { badge, market, name } or null   (CRM: is this a GEODIS associate?)
+     }
+
+     Each person lands in one of:
+       match      paid and billed the same, within MATCH_TOLERANCE. Beeline rounds
+                  each day to the hundredth and payroll rounds the week, so a
+                  hundredth or two either way is arithmetic, not a difference:
+                  on the first real week (ending 2026-12-06) 72 people were off
+                  by 0.01-0.02 and the next smallest gap was 0.26.
+       unpaid     Beeline has MORE than was paid. With a Submitted Date after the
+                  register ran, the hours went into Beeline after payroll closed.
+       overpaid   paid MORE than Beeline has. Often PTO, which is paid and not
+                  billed, or a correction to an earlier week paid on this check.
+       notPaid    in Beeline in a market these registers pay, on no register
+       notBilled  a GEODIS associate who was paid and has no Beeline hours
+     A paid person who is not a GEODIS associate at all is another client's,
+     counted and left out. */
+  var MATCH_TOLERANCE = 0.05;
+  function reconcileRegisters(input) {
+    input = input || {};
+    var registers = (input.registers || []).filter(function (r) { return r && Array.isArray(r.rows); });
+    var eidOfBadge = input.eidOfBadge || function () { return ''; };
+    var personOfEid = input.personOfEid || function () { return null; };
+
+    var paid = new Map();
+    registers.forEach(function (reg) {
+      reg.rows.forEach(function (r) {
+        var p = paid.get(r.eid);
+        if (!p) { p = { eid: r.eid, name: r.name, hours: 0, branch: r.branch || reg.branch, ranAt: reg.ranAt || '' }; paid.set(r.eid, p); }
+        p.hours = round2(p.hours + Number(r.hours || 0));
+        if (reg.ranAt > p.ranAt) p.ranAt = reg.ranAt;
+      });
+    });
+
+    // The week's Beeline hours, one entry per person.
+    var bee = new Map(), beeByName = new Map();
+    (input.beeRows || []).forEach(function (r) {
+      if (!r) return;
+      var eid = r.badge ? String(eidOfBadge(r.badge) || '') : '';
+      var k = eid ? 'e:' + eid : 'b:' + (r.badge || r.key || r.name);
+      var b = bee.get(k);
+      if (!b) {
+        b = { eid: eid, badge: r.badge || '', name: r.name || '', hours: 0, market: r.market || '',
+          location: r.location || '', submittedAt: '' };
+        bee.set(k, b);
+      }
+      b.hours = round2(b.hours + Number(r.hours || 0));
+      if (String(r.submittedAt || '') > b.submittedAt) b.submittedAt = String(r.submittedAt);
+      if (!b.badge && r.badge) b.badge = r.badge;
+    });
+
+    // Somebody the employee number could not place, matched by name only when
+    // the name points at exactly one person on each side.
+    var paidByName = new Map();
+    paid.forEach(function (p) {
+      registerNameKeys(p.name).forEach(function (nk) { paidByName.set(nk, (paidByName.get(nk) || []).concat([p])); });
+    });
+    var claimed = new Set();
+    bee.forEach(function (b) { if (b.eid && paid.has(b.eid)) claimed.add(b.eid); });
+    bee.forEach(function (b) {
+      if (b.eid && paid.has(b.eid)) return;
+      var nk = beelineNameKey(b.name);
+      if (nk) beeByName.set(nk, (beeByName.get(nk) || []).concat([b]));
+    });
+    beeByName.forEach(function (list, nk) {
+      var hits = (paidByName.get(nk) || []).filter(function (p) { return !claimed.has(p.eid); });
+      if (list.length !== 1 || hits.length !== 1) return;
+      var b = list[0], p = hits[0];
+      b.viaName = p.eid;
+      claimed.add(p.eid);
+    });
+
+    // The markets these registers pay: wherever the people they matched work.
+    var marketCount = {};
+    bee.forEach(function (b) {
+      var eid = b.eid && paid.has(b.eid) ? b.eid : b.viaName;
+      if (eid && b.market) marketCount[b.market] = (marketCount[b.market] || 0) + 1;
+    });
+    var markets = Object.keys(marketCount).filter(function (m) { return marketCount[m] >= 3; }).sort();
+
+    var lines = [], seenPaid = new Set(), otherClients = 0;
+    var addedAfter = function (b, p) { return !!(p && p.ranAt && b.submittedAt && b.submittedAt > p.ranAt); };
+    bee.forEach(function (b) {
+      var eid = b.eid && paid.has(b.eid) ? b.eid : b.viaName || '';
+      var p = eid ? paid.get(eid) : null;
+      if (p) {
+        seenPaid.add(eid);
+        var diff = round2(b.hours - p.hours);
+        var kind = Math.abs(diff) <= MATCH_TOLERANCE ? 'match' : diff > 0 ? 'unpaid' : 'overpaid';
+        lines.push(line(kind, b, p, diff, b.viaName ? 'name' : 'eid', kind === 'unpaid' && addedAfter(b, p)));
+        return;
+      }
+      if (b.hours <= 0 || markets.indexOf(b.market) === -1) return;
+      lines.push(line('notPaid', b, null, b.hours, '', false));
+    });
+    paid.forEach(function (p) {
+      if (seenPaid.has(p.eid) || p.hours <= 0) return;
+      var who = personOfEid(p.eid);
+      if (!who) { otherClients++; return; }
+      lines.push(line('notBilled', { eid: p.eid, badge: who.badge || '', name: who.name || p.name,
+        market: who.market || '', location: '', hours: 0, submittedAt: '' }, p, round2(-p.hours), 'eid', false));
+    });
+
+    var ORDER = { unpaid: 0, notPaid: 1, notBilled: 2, overpaid: 3, match: 4 };
+    lines.sort(function (a, b) {
+      return ORDER[a.kind] - ORDER[b.kind] || (b.addedAfterPayroll ? 1 : 0) - (a.addedAfterPayroll ? 1 : 0) ||
+        Math.abs(b.diff) - Math.abs(a.diff) || String(a.name).localeCompare(String(b.name));
+    });
+    var summary = { match: 0, unpaid: 0, overpaid: 0, notPaid: 0, notBilled: 0, addedAfterPayroll: 0,
+      unpaidHours: 0, overpaidHours: 0, notPaidHours: 0, notBilledHours: 0, otherClients: otherClients,
+      byName: 0, markets: markets };
+    lines.forEach(function (l) {
+      summary[l.kind]++;
+      if (l.addedAfterPayroll) summary.addedAfterPayroll++;
+      if (l.via === 'name') summary.byName++;
+      if (l.kind === 'unpaid') summary.unpaidHours = round2(summary.unpaidHours + l.diff);
+      if (l.kind === 'overpaid') summary.overpaidHours = round2(summary.overpaidHours - l.diff);
+      if (l.kind === 'notPaid') summary.notPaidHours = round2(summary.notPaidHours + l.beeline);
+      if (l.kind === 'notBilled') summary.notBilledHours = round2(summary.notBilledHours + l.paid);
+    });
+    return { lines: lines, summary: summary };
+  }
+  function line(kind, b, p, diff, via, addedAfterPayroll) {
+    var out = {
+      kind: kind,
+      eid: (p && p.eid) || b.eid || '',
+      badge: b.badge || '',
+      name: b.name || (p && p.name) || '',
+      market: b.market || '',
+      location: b.location || '',
+      branch: p ? p.branch : '',
+      paid: p ? p.hours : 0,
+      beeline: b.hours || 0,
+      diff: diff,
+      submittedAt: b.submittedAt || '',
+      ranAt: p ? p.ranAt : '',
+      addedAfterPayroll: !!addedAfterPayroll
+    };
+    if (via) out.via = via;
+    return out;
+  }
+  var REGISTER_KINDS = {
+    unpaid: 'Beeline above paid',
+    notPaid: 'In Beeline, not paid',
+    notBilled: 'Paid, not in Beeline',
+    overpaid: 'Paid above Beeline',
+    match: 'Matches'
+  };
+
   var api = {
     STATUSES: STATUSES,
     pipeline: pipeline,
@@ -568,7 +835,15 @@
     closeDayOf: closeDayOf,
     watchStateOf: watchStateOf,
     shortDay: shortDay,
-    noticeOf: noticeOf
+    noticeOf: noticeOf,
+    weekEndingBefore: weekEndingBefore,
+    ranAtOfFileName: ranAtOfFileName,
+    parseRegister: parseRegister,
+    registerNameKeys: registerNameKeys,
+    beelineNameKey: beelineNameKey,
+    reconcileRegisters: reconcileRegisters,
+    MATCH_TOLERANCE: MATCH_TOLERANCE,
+    REGISTER_KINDS: REGISTER_KINDS
   };
   root.PayrollCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

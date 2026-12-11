@@ -111,7 +111,7 @@
   var initialRoute = redirectRoute(initialRequested, INITIAL_ROUTE.get('tab') || '');
   var initialView = initialRoute.view;
   var initialTab = initialRoute.tab || '';
-  var initialPayrollTab = ['discrepancies', 'hours'].indexOf(initialTab) !== -1 ? initialTab : 'discrepancies';
+  var initialPayrollTab = ['discrepancies', 'hours', 'paid'].indexOf(initialTab) !== -1 ? initialTab : 'discrepancies';
   var initialSettingsTab = ['account', 'users', 'locations', 'shifts', 'links'].indexOf(initialTab) !== -1
     ? initialTab : 'account';
 
@@ -160,6 +160,9 @@
     reqWhen: 'all',          // start-date window
     connectFor: '', connectQuery: '', connectKind: 'timeoff',
     payroll: { periods: [], week: '', period: null, tab: initialPayrollTab, loading: false,
+      // Paid vs Beeline: the weekly payroll registers. paidRequested stops a
+      // render loop from asking twice; null weeks means not asked yet.
+      paidWeeks: null, paidWeek: '', paid: null, paidLoading: false, paidKind: 'issues', paidRequested: false,
       discrepancyStatus: 'all', discrepancyLocation: 'all', missingDate: false,
       afterCloseOnly: false, review: 'all',
       // Unreviewed hour changes on closed weeks, from the daily timesheet report.
@@ -1813,6 +1816,39 @@
     });
   }
 
+  function loadPaidIndex() {
+    state.payroll.paidRequested = true;
+    state.payroll.paidLoading = true;
+    return SuiteData.loadPayrollRegisterWeeks().then(function (weeks) {
+      state.payroll.paidWeeks = weeks;
+      state.payroll.paidLoading = false;
+      render();
+      if (weeks.length) return openPaidWeek(weeks[weeks.length - 1]);
+    }).catch(function () {
+      state.payroll.paidWeeks = [];
+      state.payroll.paidLoading = false;
+      state.shell.announcement = 'The payroll registers could not be loaded. Retry when the source is available.';
+      render();
+      return null;
+    });
+  }
+  function openPaidWeek(week) {
+    state.payroll.paidWeek = week;
+    if (!week) { state.payroll.paid = null; render(); return Promise.resolve(); }
+    state.payroll.paidLoading = true;
+    render();
+    return SuiteData.loadPayrollRegister(week).then(function (d) {
+      state.payroll.paid = d;
+      state.payroll.paidLoading = false;
+      render();
+    }).catch(function () {
+      state.payroll.paidLoading = false;
+      state.shell.announcement = 'That week\'s payroll registers could not be loaded.';
+      render();
+      return null;
+    });
+  }
+
   function loadStoredCoverage() {
     var todayIso = ScheduleCore.isoDate(new Date());
     var week = SuiteData.weekStart(todayIso);
@@ -3022,7 +3058,19 @@
   }
   function exportPayrollRows(kind) {
     var suffix = (state.market === 'all' ? 'All_Markets' : state.market.replace(/[^A-Za-z0-9_-]+/g, '_')) + '_' + today() + '.csv';
-    if (kind === 'hours') {
+    if (kind === 'paid') {
+      var paidLines = state.payroll.filteredPaid || [];
+      downloadCsvFile('Payroll_Paid_vs_Beeline_' + (state.payroll.paidWeek || '') + '_' + suffix,
+        ['Week ending', 'Associate', 'Badge', 'EID', 'What', 'Paid hours', 'Beeline hours', 'Difference',
+          'After payroll', 'In Beeline', 'Payroll ran', 'Branch', 'Market', 'Matched by'],
+        paidLines.map(function (l) {
+          return [state.payroll.paidWeek, l.name || '', l.badge || '', l.eid || '', PayrollCore.REGISTER_KINDS[l.kind] || l.kind,
+            l.kind === 'notPaid' ? '' : l.paid, l.kind === 'notBilled' ? '' : l.beeline, l.diff,
+            l.addedAfterPayroll ? 'Yes' : 'No', l.submittedAt || '', l.ranAt || '', l.branch || '', l.market || '',
+            l.via === 'name' ? 'Name' : l.via === 'eid' ? 'Employee Number' : ''];
+        }));
+      state.shell.announcement = paidLines.length + ' filtered associates exported.';
+    } else if (kind === 'hours') {
       var period = state.payroll.period || {}, reviews = period.reviews || {};
       var changes = state.payroll.filteredChanges || [];
       downloadCsvFile('Payroll_Hour_Changes_' + suffix,
@@ -3940,16 +3988,16 @@
      hours watch is the system noticing it. */
   function payrollView() {
     var pr = state.payroll;
-    return sourceReturnBanner() + hero('Payroll', 'Discrepancies raised by the team, and hours that changed after a period closed.', '', '') +
+    return sourceReturnBanner() + hero('Payroll', 'Discrepancies raised by the team, hours that changed after a period closed, and what payroll actually paid.', '', '') +
       '<div class="filter-row payroll-tabs" role="tablist" aria-label="Payroll views">' +
-      [['discrepancies', 'Discrepancies'], ['hours', 'Beeline hours']].map(function (x) {
+      [['discrepancies', 'Discrepancies'], ['hours', 'Beeline hours'], ['paid', 'Paid vs Beeline']].map(function (x) {
         return '<button class="suite-btn ' + (pr.tab === x[0] ? 'primary' : '') +
           '" id="payroll-tab-' + x[0] + '" role="tab" aria-controls="payroll-panel" tabindex="' +
           (pr.tab === x[0] ? '0' : '-1') + '" aria-selected="' + (pr.tab === x[0] ? 'true' : 'false') + '" data-payroll-tab="' +
           x[0] + '">' + esc(x[1]) + '</button>';
       }).join('') + '</div>' +
       '<div id="payroll-panel" role="tabpanel" aria-labelledby="payroll-tab-' + esc(pr.tab) + '">' +
-      (pr.tab === 'hours' ? payrollHours() : payrollDiscrepancies()) + '</div>';
+      (pr.tab === 'hours' ? payrollHours() : pr.tab === 'paid' ? payrollPaid() : payrollDiscrepancies()) + '</div>';
   }
 
   /* Payroll issues arrive two ways: a discrepancy comes off the GEODIS form,
@@ -4296,6 +4344,109 @@
     if (c.afterClose) return true;
     var close = closeDate(), at = Date.parse(c.at || '');
     return !!close && isFinite(at) && at > close.getTime();
+  }
+
+  /* ---------- Paid vs Beeline ----------
+     The weekly payroll register is what was actually paid. Set beside the
+     week's latest Beeline hours it answers the question the Beeline pulls can
+     only guess at: were hours put into Beeline after payroll had closed? The
+     server does the matching (by Employee Number through CRM, by a unique name
+     otherwise); this only shows it. */
+  var PAID_KIND_NOTES = {
+    unpaid: 'Beeline has more hours than were paid. Marked "after payroll" when the Beeline row was submitted after the register ran.',
+    notPaid: 'In Beeline, in a market these registers pay, and on none of them.',
+    notBilled: 'A GEODIS associate who was paid but has no Beeline hours for the week.',
+    overpaid: 'Paid more than Beeline shows: often PTO, which is paid and not billed, or a correction to an earlier week paid on this check.',
+    match: 'Paid and billed the same.'
+  };
+  function payrollPaid() {
+    var pr = state.payroll;
+    if (!pr.paidRequested) setTimeout(loadPaidIndex, 0);
+    var weeks = pr.paidWeeks || [];
+    var picker = '<div class="filter-row cov-controls">' +
+      '<label class="cov-ctl">Pay period<select class="suite-select" id="paid-week">' +
+      (weeks.length
+        ? weeks.slice().reverse().map(function (w) {
+            return '<option value="' + esc(w) + '" ' + (pr.paidWeek === w ? 'selected' : '') + '>Week ending ' + esc(w) + '</option>';
+          }).join('')
+        : '<option value="">No registers yet</option>') +
+      '</select></label></div>';
+    if (pr.paidLoading || pr.paidWeeks === null) return picker + loadingPanel('the payroll registers');
+    if (!weeks.length) {
+      return picker + '<section class="suite-panel"><div class="workflow-empty">' +
+        'No payroll register has arrived yet. Each branch\'s "Payroll for branch … has completed" email is read when it lands, ' +
+        'usually on Wednesday, and compared here with the week\'s Beeline hours.</div></section>';
+    }
+    var d = pr.paid || {};
+    var regs = d.registers || [];
+    var all = d.lines || [];
+    var count = function (k) { return all.filter(function (l) { return l.kind === k; }).length; };
+    var sumOf = function (k, f) { return Math.round(all.filter(function (l) { return l.kind === k; })
+      .reduce(function (a, l) { return a + f(l); }, 0) * 100) / 100; };
+    var after = all.filter(function (l) { return l.addedAfterPayroll; }).length;
+    var q = state.query.trim().toLowerCase();
+    var lines = all.filter(function (l) {
+      if (pr.paidKind === 'issues' && l.kind === 'match') return false;
+      if (pr.paidKind === 'after' && !l.addedAfterPayroll) return false;
+      if (pr.paidKind !== 'issues' && pr.paidKind !== 'after' && pr.paidKind !== 'all' && l.kind !== pr.paidKind) return false;
+      if (q && searchText(profile(l.badge), [l.name, l.badge, l.eid, l.market, l.location, l.branch].join(' '))
+          .toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+    pr.filteredPaid = lines;
+    var regLine = regs.map(function (r) {
+      return '<b>' + esc(r.branch) + '</b>' + (r.branchName ? ' ' + esc(r.branchName) : '') + ' · ' + esc(r.people) +
+        ' paid, ' + esc(r.hours) + ' hrs' + (r.ranAt ? ' · ran ' + esc(PayrollCore.shortDay(r.ranAt)) : '');
+    }).join('<br>');
+    var bee = d.beeline;
+    var signed = function (n) { return (n > 0 ? '+' : '') + n; };
+
+    return picker +
+      '<section class="suite-panel plx-bar"><div class="plx-info"><strong>Registers for this week</strong>' +
+      '<span>' + (regLine || 'None') + '</span>' +
+      '<span>' + (bee ? 'Compared with the Beeline hours pulled ' + esc(shortWhen(bee.takenAt)) +
+        ', and again with each pull after it.' : 'No Beeline hours have arrived for this week yet, so nothing could be compared.') +
+      '</span></div></section>' +
+      '<div class="metric-strip">' +
+      metric('Beeline above paid', count('unpaid'), signed(sumOf('unpaid', function (l) { return l.diff; })) + ' hrs · ' +
+        after + ' after payroll', count('unpaid') ? 'orange' : 'green') +
+      metric('In Beeline, not paid', count('notPaid'), sumOf('notPaid', function (l) { return l.beeline; }) + ' hrs',
+        count('notPaid') ? 'orange' : 'green') +
+      metric('Paid, not in Beeline', count('notBilled'), sumOf('notBilled', function (l) { return l.paid; }) + ' hrs') +
+      metric('Paid above Beeline', count('overpaid'), sumOf('overpaid', function (l) { return -l.diff; }) + ' hrs') +
+      metric('Match', count('match'), 'of ' + all.length + ' associates') +
+      '</div>' +
+      (after ? '<div class="warn-banner"><b>' + after + '</b> associate' + (after === 1 ? ' has' : 's have') +
+        ' Beeline hours submitted after payroll ran for the week. Those hours were billed and not paid.</div>' : '') +
+      '<section class="suite-panel"><div class="suite-panel-head"><h2>Paid vs Beeline</h2></div>' +
+      '<div class="filter-row payroll-filter-row"><label class="filter-control filter-search"><span>Search</span>' +
+      '<input class="suite-input" id="suite-search" value="' + esc(state.query) + '" placeholder="Associate, badge, EID or site…"></label>' +
+      attendanceSelect('paid-kind', 'Show', pr.paidKind, [['issues', 'Everything that differs'], ['after', 'Added after payroll']]
+        .concat(Object.keys(PayrollCore.REGISTER_KINDS).map(function (k) { return [k, PayrollCore.REGISTER_KINDS[k]]; }))
+        .concat([['all', 'Everyone']])) +
+      '<button type="button" class="suite-btn" data-payroll-export="paid">Export filtered</button></div>' +
+      (PAID_KIND_NOTES[pr.paidKind] ? '<p class="sub" style="margin:0 0 10px">' + esc(PAID_KIND_NOTES[pr.paidKind]) + '</p>' : '') +
+      (lines.length ? '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
+        '<th>Associate</th><th>What</th><th>Paid</th><th>Beeline</th><th>Difference</th><th>In Beeline</th><th>Branch</th></tr></thead><tbody>' +
+        lines.slice(0, MAX_ROWS).map(function (l) {
+          var p = profile(l.badge);
+          var bad = l.kind === 'unpaid' || l.kind === 'notPaid';
+          return '<tr class="' + (l.addedAfterPayroll ? 'cov-row bad' : '') + '"><td>' +
+            (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(p.name) + '</div>'
+               : '<div class="name">' + esc(l.name || l.badge || l.eid) + '</div>') +
+            '<div class="sub">' + esc([l.badge ? 'badge ' + l.badge : '', l.eid ? 'EID ' + l.eid : ''].filter(Boolean).join(' · ')) +
+            (l.via === 'name' ? ' · matched by name' : '') + '</div></td>' +
+            '<td><span class="cov-status ' + (bad ? 'bad' : l.kind === 'match' ? '' : 'warn') + '">' +
+            esc(PayrollCore.REGISTER_KINDS[l.kind] || l.kind) + '</span>' +
+            (l.addedAfterPayroll ? '<span class="cov-flag bad">after payroll</span>' : '') + '</td>' +
+            '<td>' + (l.kind === 'notPaid' ? '—' : esc(l.paid)) + '</td>' +
+            '<td>' + (l.kind === 'notBilled' ? '—' : esc(l.beeline)) + '</td>' +
+            '<td class="' + (l.diff > 0 ? 'delta-up' : l.diff < 0 ? 'delta-down' : '') + '">' + esc(signed(l.diff)) + '</td>' +
+            '<td>' + esc(PayrollCore.shortDay(l.submittedAt)) + '</td>' +
+            '<td>' + esc(l.branch || '') + (l.market ? '<div class="sub">' + esc(l.market) + '</div>' : '') + '</td></tr>';
+        }).join('') + '</tbody></table></div>' + rowCap(Math.min(lines.length, MAX_ROWS), lines.length)
+        : empty('Nothing to show', all.length ? 'No associate fits this filter.' : 'Nobody on these registers works in a market with Beeline hours this week.')) +
+      '</section>';
   }
 
   /* The same status, for an account that may not change it. A disabled <select>
@@ -8080,6 +8231,7 @@
       syncRoute(false);
       render();
       if (state.payroll.tab === 'hours' && !state.payroll.periods.length) loadPayrollIndex();
+      if (state.payroll.tab === 'paid' && !state.payroll.paidRequested) loadPaidIndex();
       return;
     }
     /* Every filter that could be hiding the person just searched for, at once.
@@ -8388,6 +8540,8 @@
       return;
     }
     if (e.target.id === 'payroll-week') { openPayrollWeek(e.target.value); return; }
+    if (e.target.id === 'paid-week') { openPaidWeek(e.target.value); return; }
+    if (e.target.id === 'paid-kind') { state.payroll.paidKind = e.target.value; render(); return; }
     if (e.target.id === 'review-date') {
       var date = e.target.value;
       state.coverage.reviewDate = date;

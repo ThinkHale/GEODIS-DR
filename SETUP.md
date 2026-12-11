@@ -620,7 +620,8 @@ needs a fourth copy of the flow, with its own Subject Filter.
 ### The Branch Summary
 
 After payroll closes, Time Collection sends "[branch] Branch Summary [MM.DD.YYYY]"
-for 20062 and 30080 (there is none for 20078). Its first sheet, **BBR**, breaks
+for each branch (20062, 20078 and 30080; Cody was added to the 20078 list on
+2026-12-11). Its first sheet, **BBR**, breaks
 each check into pay lines with the client, week ending, pay type and
 processing method (Payroll, MCR for a manual add, PBA for an adjustment). The
 register says how many hours were paid; the BBR says what they were.
@@ -634,9 +635,12 @@ A summary that arrives before its register is kept until the register comes.
 | Flow | Trigger folder | Subject Filter |
 |---|---|---|
 | **Branch Summary 20062 - GEODIS** | Inbox › Automations › **20062 Payroll** | `20062 Branch` |
+| **Branch Summary 20078 - GEODIS** | **Inbox** | `20078 Branch` |
 | **Branch Summary 30080 - GEODIS** | **Inbox** | `30080 Branch Summary` |
 
-Both are Save As copies of the register flows and use the same HTTP step. The
+All three are Save As copies of the register flows and use the same HTTP step.
+If an Outlook rule ever moves the 20078 summary out of the Inbox, point that
+flow's folder at the new place. The
 20062 subject is "Branch summary" with a lower-case s, so its filter stops at
 "Branch". It shares **20062 Payroll** with the two Chicago register flows; the
 subjects keep them apart, since none of the three filters matches another's
@@ -663,6 +667,9 @@ For the week ending 2026-12-06 it explained all 11 of the 20062 differences:
 - 10 hours of vacation (3 people);
 - a 1-unit regular incentive (4 people);
 - show-up and expense adjustments for earlier weeks (2 people).
+
+The 20078 summary explained all six of its differences: five 1-2 unit
+incentives, and one person paid 40.66 hours entirely for another client.
 
 For every matching person, the summary's lines added up exactly to the
 register's hours.

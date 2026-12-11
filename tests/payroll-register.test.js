@@ -115,7 +115,8 @@ console.log('— paid vs Beeline —');
   // Two people of the same name are not guessed at.
   const out = P.reconcileRegisters({
     registers: [{ branch: '1', rows: [{ eid: 'X1', name: 'REED, AVA', hours: 40 }] }],
-    beeRows: [{ badge: 'Q1', name: 'Ava Reed', hours: 40, market: 'Chicago' }, { badge: 'Q2', name: 'Ava Reed', hours: 30, market: 'Chicago' }],
+    beeRows: [{ badge: 'Q1', name: 'Ava Reed', hours: 40, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+              { badge: 'Q2', name: 'Ava Reed', hours: 30, market: 'Chicago', submittedAt: '2026-12-07T06:00' }],
     personOfEid: () => ({ badge: '', name: '' })
   });
   t('an ambiguous name is not matched', !out.lines.some(l => l.via === 'name'));
@@ -125,10 +126,62 @@ console.log('— paid vs Beeline —');
   const out = P.reconcileRegisters({
     registers: [{ branch: '20062', ranAt: '2026-12-09T17:20', rows: [{ eid: 'E1', name: 'REED, AVA', hours: 30, branch: '20062' }] },
                 { branch: '20078', ranAt: '2026-12-09T11:12', rows: [{ eid: 'E1', name: 'REED, AVA', hours: 10, branch: '20078' }] }],
-    beeRows: [{ badge: 'B1', name: 'Ava Reed', hours: 40, market: 'Chicago' }],
+    beeRows: [{ badge: 'B1', name: 'Ava Reed', hours: 40, market: 'Chicago', submittedAt: '2026-12-07T06:00' }],
     eidOfBadge: () => 'E1'
   });
   t('two registers for one week are added together', out.lines[0].kind === 'match' && out.lines[0].paid === 40);
+}
+{
+  /* A timesheet nobody submitted carries a placeholder (50, 40, 32...) in
+     Units and no Submitted Date. It is not hours worked: on the real week
+     ending 2026-12-06 it put 17 Chicago people who never worked on the list
+     as "in Beeline, not paid". */
+  const reg = { branch: '20062', ranAt: '2026-12-09T17:20', rows: [
+    { eid: 'E1', name: 'REED, AVA', hours: 40, branch: '20062' },
+    { eid: 'E2', name: 'ORTIZ, BEN', hours: 32, branch: '20062' },
+    { eid: 'E3', name: 'KIM, CARA', hours: 24, branch: '20062' } ] };
+  const out = P.reconcileRegisters({
+    registers: [reg],
+    beeRows: [
+      { badge: 'B1', name: 'Ava Reed', hours: 40, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+      { badge: 'B2', name: 'Ben Ortiz', hours: 32, market: 'Chicago', submittedAt: '2026-12-07T06:00' },
+      { badge: 'B2', name: 'Ben Ortiz', hours: 40, market: 'Chicago', submittedAt: '' },      // a second, unsubmitted assignment
+      { badge: 'B3', name: 'Cara Kim', hours: 50, market: 'Chicago', submittedAt: '' },       // her only row is a placeholder
+      { badge: 'B9', name: 'Derri Banks', hours: 50, market: 'Chicago', submittedAt: '' },    // never worked, on no register
+      { badge: 'B10', name: 'Erin Gill', hours: 50, market: 'Chicago' }                     // no Submitted Date at all
+    ],
+    eidOfBadge: b => ({ B1: 'E1', B2: 'E2', B3: 'E3', B9: 'E9', B10: 'E10' })[b] || '',
+    personOfEid: e => ({ badge: '', name: '', market: 'Chicago' })
+  });
+  const by = e => out.lines.filter(l => l.eid === e)[0];
+  t('an unsubmitted placeholder is not "in Beeline, not paid"', !by('E9') && !by('E10') && out.summary.notPaid === 0);
+  t('nor is it added to a submitted assignment', by('E2').kind === 'match' && by('E2').beeline === 32);
+  t('paid with only a placeholder is paid, not in Beeline', by('E3').kind === 'notBilled' && by('E3').paid === 24);
+  t('the placeholders are counted', out.summary.unsubmitted === 4);
+}
+{
+  /* A name match stays inside the markets the register pays. A Chicago branch
+     paying an "Aaron Martinez" is not paying the one in Phoenix. */
+  const reg = { branch: '20062', ranAt: '2026-12-09T17:20', rows: [
+    { eid: 'E1', name: 'REED, AVA', hours: 40 }, { eid: 'E2', name: 'ORTIZ, BEN', hours: 40 },
+    { eid: 'E3', name: 'KIM, CARA', hours: 40 },
+    { eid: 'X1', name: 'MARTINEZ, AARON M.', hours: 31.6 },     // no EID match in Beeline
+    { eid: 'X2', name: 'NAVARRO, GIL', hours: 36 } ] };         // no EID match, but a Chicago namesake
+  const sub = '2026-12-07T06:00';
+  const out = P.reconcileRegisters({
+    registers: [reg],
+    beeRows: [
+      { badge: 'B1', name: 'Ava Reed', hours: 40, market: 'Chicago', submittedAt: sub },
+      { badge: 'B2', name: 'Ben Ortiz', hours: 40, market: 'Chicago', submittedAt: sub },
+      { badge: 'B3', name: 'Cara Kim', hours: 40, market: 'Chicago', submittedAt: sub },
+      { badge: 'P1', name: 'Aaron Martinez', hours: 66.79, market: 'Texas', submittedAt: sub },
+      { badge: 'C7', name: 'Gil Navarro', hours: 36, market: 'Chicago', submittedAt: sub } ],
+    eidOfBadge: b => ({ B1: 'E1', B2: 'E2', B3: 'E3' })[b] || '',
+    personOfEid: e => (/^E/.test(e) ? { badge: '', name: '' } : null)
+  });
+  t('a namesake in another market is not matched', !out.lines.some(l => l.badge === 'P1'));
+  t('the one paid there is another client\'s, not a GEODIS difference', out.summary.otherClients === 1);
+  t('a namesake in the register\'s own market still is', out.lines.some(l => l.badge === 'C7' && l.via === 'name' && l.kind === 'match'));
 }
 
 console.log('— through the endpoint —');

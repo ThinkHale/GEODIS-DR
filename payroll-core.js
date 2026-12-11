@@ -699,10 +699,21 @@
       });
     });
 
-    // The week's Beeline hours, one entry per person.
-    var bee = new Map(), beeByName = new Map();
+    /* The week's Beeline hours, one entry per person.
+
+       A row with no Submitted Date is a timesheet nobody has submitted. Its
+       Units are not hours worked but a placeholder Beeline fills in, always a
+       round figure (40, 50, 32, 66.65): on the 2026-12-11 report, 739 rows had
+       no Submitted Date and every one carried one of those. It also appears for
+       weeks that have not ended. Counted as hours, each one turned somebody who
+       never worked the week into "in Beeline, not paid" (17 people and 850
+       hours in Chicago for the week ending 2026-12-06). So those rows are not
+       Beeline hours; a paid person whose only row is one is "paid, not in
+       Beeline", which is what it is. */
+    var bee = new Map(), beeByName = new Map(), unsubmitted = 0;
     (input.beeRows || []).forEach(function (r) {
       if (!r) return;
+      if (!String(r.submittedAt || '').trim()) { unsubmitted++; return; }
       var eid = r.badge ? String(eidOfBadge(r.badge) || '') : '';
       var k = eid ? 'e:' + eid : 'b:' + (r.badge || r.key || r.name);
       var b = bee.get(k);
@@ -716,8 +727,22 @@
       if (!b.badge && r.badge) b.badge = r.badge;
     });
 
-    // Somebody the employee number could not place, matched by name only when
-    // the name points at exactly one person on each side.
+    /* The markets these registers pay: wherever the people their employee
+       numbers matched work. Worked out from those alone, before any name is
+       matched, because the name match is confined to them. */
+    var marketCount = {};
+    bee.forEach(function (b) {
+      if (b.eid && paid.has(b.eid) && b.market) marketCount[b.market] = (marketCount[b.market] || 0) + 1;
+    });
+    var markets = Object.keys(marketCount).filter(function (m) { return marketCount[m] >= 3; }).sort();
+
+    /* Somebody the employee number could not place, matched by name only when
+       the name points at exactly one person on each side, and only among
+       Beeline people in the markets these registers pay. Beeline is the whole
+       GEODIS program, so a common name nationwide is nobody in particular: on
+       the week ending 2026-12-06, five Chicago-paid people (an Aaron Martinez,
+       a Jason Smith...) were matched to namesakes in Phoenix, Florida and
+       Pennsylvania before this rule. */
     var paidByName = new Map();
     paid.forEach(function (p) {
       registerNameKeys(p.name).forEach(function (nk) { paidByName.set(nk, (paidByName.get(nk) || []).concat([p])); });
@@ -726,6 +751,7 @@
     bee.forEach(function (b) { if (b.eid && paid.has(b.eid)) claimed.add(b.eid); });
     bee.forEach(function (b) {
       if (b.eid && paid.has(b.eid)) return;
+      if (markets.indexOf(b.market) === -1) return;
       var nk = beelineNameKey(b.name);
       if (nk) beeByName.set(nk, (beeByName.get(nk) || []).concat([b]));
     });
@@ -736,14 +762,6 @@
       b.viaName = p.eid;
       claimed.add(p.eid);
     });
-
-    // The markets these registers pay: wherever the people they matched work.
-    var marketCount = {};
-    bee.forEach(function (b) {
-      var eid = b.eid && paid.has(b.eid) ? b.eid : b.viaName;
-      if (eid && b.market) marketCount[b.market] = (marketCount[b.market] || 0) + 1;
-    });
-    var markets = Object.keys(marketCount).filter(function (m) { return marketCount[m] >= 3; }).sort();
 
     var lines = [], seenPaid = new Set(), otherClients = 0;
     var addedAfter = function (b, p) { return !!(p && p.ranAt && b.submittedAt && b.submittedAt > p.ranAt); };
@@ -775,7 +793,7 @@
     });
     var summary = { match: 0, unpaid: 0, overpaid: 0, notPaid: 0, notBilled: 0, addedAfterPayroll: 0,
       unpaidHours: 0, overpaidHours: 0, notPaidHours: 0, notBilledHours: 0, otherClients: otherClients,
-      byName: 0, markets: markets };
+      byName: 0, markets: markets, unsubmitted: unsubmitted };
     lines.forEach(function (l) {
       summary[l.kind]++;
       if (l.addedAfterPayroll) summary.addedAfterPayroll++;

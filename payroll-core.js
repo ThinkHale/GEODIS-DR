@@ -667,6 +667,164 @@
     };
   }
 
+  /* ---------- the weekly Branch Summary ----------
+     "[branch] Branch Summary [MM.DD.YYYY]" comes after payroll closes (20062
+     and 30080). Its BBR sheet (Branch Balancing Report - Pay Items) is the
+     check broken into pay lines, one per assignment, week and pay type:
+
+       Client Name | Emp ID | Employee Name | Assignment # | Wk Ending |
+       Pay/Bill Type | ... | Total Pay Hrs | Pay Hours | OT Hours | ... |
+       Processing method
+
+     The register only says how many hours a person was paid. The BBR says what
+     they were: hours worked for GEODIS this week, hours for another client of
+     the branch, vacation and PTO, incentive and show-up units (a "1.00 hour"
+     regular incentive is a count, not time), and lines for an earlier week.
+     Processing method is Payroll for time that came through the week's close,
+     MCR for a manual add and PBA for an adjustment. An MCR or PBA line for an
+     earlier week ending is a correction riding on this check. MCR lines
+     usually carry no hours in the BBR; they are listed so somebody knows a
+     correction was made.
+
+     On the week ending 2026-12-06 every one of the ten 20062 people paid above
+     Beeline was one of these: 28 hours for another client after the GEODIS
+     assignment ended, 10 hours of vacation, a 1-unit incentive, show-up pay and
+     expense adjustments for earlier weeks.
+
+     Kept: employee number, client, week ending, pay type, method and hours.
+     Names, rates and pay are in the file and are not kept. */
+  var WORKED_CODES = /^(51R|510R|510O|51O|51OT|51LT|510LT)$/;
+  var PTO_CODES = /^(51V|510V|51PT|510PT|51H|510H|51SK|510SK)$/;
+  var PTO_WORDS = /vacation|pto|paid time off|holiday|sick|bereavement/i;
+  function payCodeOf(type) {
+    var s = String(type == null ? '' : type).trim();
+    var m = /^([0-9A-Z]+)\s*-\s*(.*)$/i.exec(s);
+    return m ? { code: m[1].toUpperCase(), label: m[2].trim() } : { code: s.toUpperCase(), label: '' };
+  }
+  function payLineKind(code, label) {
+    if (WORKED_CODES.test(code)) return 'worked';
+    if (PTO_CODES.test(code) || PTO_WORDS.test(label)) return 'pto';
+    return 'otherPay';
+  }
+  function isGeodisClient(client) { return /geodis/i.test(String(client || '')); }
+  function excelDay(v) {
+    if (typeof v === 'number' && isFinite(v) && v > 20000 && v < 80000) {
+      return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
+    }
+    return parseDate(v);
+  }
+  function parseBranchSummary(aoa, fileName) {
+    aoa = Array.isArray(aoa) ? aoa : [];
+    var warnings = [];
+    var headerRow = -1, branch = '';
+    for (var i = 0; i < Math.min(aoa.length, 10); i++) {
+      var row = aoa[i] || [];
+      row.forEach(function (c) {
+        var m = /^\s*branch:\s*([0-9A-Za-z]+)/i.exec(String(c == null ? '' : c));
+        if (m && !branch) branch = m[1];
+      });
+      if (headerRow === -1 && row.some(function (h) { return headerIs(h, /^emp id$/i); }) &&
+          row.some(function (h) { return headerIs(h, /^pay\/bill type$/i); })) headerRow = i;
+    }
+    if (headerRow === -1) {
+      return { lines: [], warnings: ['This is not a Branch Summary: its first sheet has no Emp ID and Pay/Bill Type columns.'] };
+    }
+    var head = aoa[headerRow];
+    var col = function (re) { for (var c = 0; c < head.length; c++) if (headerIs(head[c], re)) return c; return -1; };
+    var C = { client: col(/^client name$/i), emp: col(/^emp id$/i), week: col(/^wk ending$/i), type: col(/^pay\/bill type$/i),
+      total: col(/^total pay hrs$/i), method: col(/^processing method$/i) };
+    if (C.week < 0 || C.total < 0) {
+      return { lines: [], warnings: ['The Branch Summary has no Wk Ending or Total Pay Hrs column.'] };
+    }
+    var lines = [], weeks = {}, skipped = 0;
+    aoa.slice(headerRow + 1).forEach(function (r) {
+      if (!r) return;
+      var cell = function (c) { return c >= 0 && r[c] != null ? String(r[c]).trim() : ''; };
+      var eid = cell(C.emp).replace(/\.0+$/, '');
+      var type = cell(C.type);
+      if (!eid || !type || /^pay\/bill type$/i.test(type)) return;      // subtotal, blank or a repeated header
+      var hours = Number(cell(C.total).replace(/[$,\s]/g, '').replace(/^\((.*)\)$/, '-$1'));
+      if (!isFinite(hours)) { skipped++; return; }
+      var week = excelDay(r[C.week]);
+      var pc = payCodeOf(type);
+      var method = cell(C.method) || 'Payroll';
+      var line = { eid: eid, client: cell(C.client), weekEnding: week, code: pc.code, label: pc.label,
+        method: method, hours: round2(hours), kind: payLineKind(pc.code, pc.label) };
+      lines.push(line);
+      if (week && /^payroll$/i.test(method)) weeks[week] = (weeks[week] || 0) + 1;
+    });
+    /* The week the summary is for: the week ending most Payroll lines carry.
+       Some accounts end their week on Saturday, so a line dated the day before
+       is the same week. */
+    var weekEnding = Object.keys(weeks).sort(function (a, b) { return weeks[b] - weeks[a] || (a < b ? 1 : -1); })[0] || '';
+    if (!weekEnding) {
+      var m = /(\d{1,2})[.\-\/](\d{1,2})[.\-\/](\d{4})/.exec(String(fileName || ''));
+      if (m) weekEnding = m[3] + '-' + ('0' + m[1]).slice(-2) + '-' + ('0' + m[2]).slice(-2);
+    }
+    if (!weekEnding) warnings.push('The week this Branch Summary is for could not be read.');
+    if (skipped) warnings.push(skipped + ' pay line(s) had unreadable hours and were left out.');
+    lines.forEach(function (l) { l.current = !!weekEnding && !!l.weekEnding && l.weekEnding <= weekEnding && l.weekEnding > addDays(weekEnding, -7); });
+    var people = new Set(lines.map(function (l) { return l.eid; }));
+    return {
+      branch: branch,
+      weekEnding: weekEnding,
+      fileName: String(fileName || ''),
+      lines: lines,
+      people: people.size,
+      corrections: lines.filter(function (l) { return !l.current && l.kind !== 'otherPay'; }).length,
+      warnings: warnings
+    };
+  }
+
+  /* What one person's check was made of, from the week's Branch Summaries:
+       geodis      hours worked for a GEODIS account in the week: what Beeline should show
+       otherClient hours worked for another client of the branch
+       pto         vacation, PTO, holiday
+       otherPay    incentive, show-up, bonus, expense and other units
+       priorWeek   GEODIS hours for an earlier week ending
+       corrections the hour and PTO lines for an earlier week, MCR and PBA
+                   among them. Incentive, shift differential and other pay
+                   lines are left out: they are often MCRs too, but they are
+                   not hours, so they cannot explain an hours difference. */
+  function summaryBreakdowns(summaries) {
+    var out = new Map();
+    (summaries || []).forEach(function (s) {
+      (s && Array.isArray(s.lines) ? s.lines : []).forEach(function (l) {
+        var b = out.get(l.eid);
+        if (!b) { b = { geodis: 0, otherClient: 0, pto: 0, otherPay: 0, priorWeek: 0, total: 0, corrections: [] }; out.set(l.eid, b); }
+        var h = Number(l.hours || 0);
+        b.total = round2(b.total + h);
+        if (l.kind === 'worked') {
+          if (!isGeodisClient(l.client)) b.otherClient = round2(b.otherClient + h);
+          else if (l.current) b.geodis = round2(b.geodis + h);
+          else b.priorWeek = round2(b.priorWeek + h);
+        } else if (l.kind === 'pto') b.pto = round2(b.pto + h);
+        else b.otherPay = round2(b.otherPay + h);
+        if (!l.current && l.kind !== 'otherPay') {
+          b.corrections.push({ weekEnding: l.weekEnding, code: l.code, label: l.label, method: l.method, hours: round2(h) });
+        }
+      });
+    });
+    return out;
+  }
+  function breakdownText(b) {
+    if (!b) return '';
+    var fmt = function (n) { return (Math.round(n * 100) / 100) + ' h'; };
+    var parts = [];
+    if (b.otherClient) parts.push(fmt(b.otherClient) + ' for another client');
+    if (b.pto) parts.push(fmt(b.pto) + ' vacation/PTO');
+    if (b.otherPay) parts.push(fmt(b.otherPay) + ' incentive, show-up or other pay');
+    if (b.priorWeek) parts.push(fmt(b.priorWeek) + ' for an earlier week');
+    var weeks = {};
+    (b.corrections || []).forEach(function (c) {
+      var k = c.method + ' WE ' + shortDay(c.weekEnding);
+      weeks[k] = (weeks[k] || []).concat(c.code);
+    });
+    var corr = Object.keys(weeks).map(function (k) { return k + ' (' + weeks[k].join(', ') + ')'; });
+    if (corr.length) parts.push('corrections: ' + corr.join('; '));
+    return parts.join(' · ');
+  }
+
   /* A second spelling of a name, only for somebody the employee number could
      not place. Payroll writes "ABADURA SR, HAFIZ S." and Beeline "Hafiz
      Abadura": suffixes and initials go, and any word of a two-word surname may
@@ -709,6 +867,12 @@
                   billed, or a correction to an earlier week paid on this check.
        notPaid    in Beeline in a market these registers pay, on no register
        notBilled  a GEODIS associate who was paid and has no Beeline hours
+       explained  paid and billed differ, and the week's Branch Summary shows
+                  why: the GEODIS hours worked that week (its BBR, input.summaries)
+                  equal what Beeline has, and the rest of the check is another
+                  client, PTO, incentive units or an earlier week. The line
+                  carries the breakdown and its text either way, so a difference
+                  the summary only partly accounts for still says what it found.
      A paid person who is not a GEODIS associate at all is another client's,
      counted and left out. */
   var MATCH_TOLERANCE = 0.05;
@@ -717,6 +881,7 @@
     var registers = (input.registers || []).filter(function (r) { return r && Array.isArray(r.rows); });
     var eidOfBadge = input.eidOfBadge || function () { return ''; };
     var personOfEid = input.personOfEid || function () { return null; };
+    var breakdowns = summaryBreakdowns(input.summaries);
 
     var paid = new Map();
     registers.forEach(function (reg) {
@@ -819,7 +984,8 @@
         seenPaid.add(eid);
         var diff = round2(b.hours - p.hours);
         var kind = Math.abs(diff) <= MATCH_TOLERANCE ? 'match' : diff > 0 ? 'unpaid' : 'overpaid';
-        lines.push(line(kind, b, p, diff, b.viaName ? 'name' : 'eid', kind === 'unpaid' && addedAfter(b, p)));
+        lines.push(explain(line(kind, b, p, diff, b.viaName ? 'name' : 'eid', kind === 'unpaid' && addedAfter(b, p)),
+          breakdowns.get(eid)));
         return;
       }
       if (b.hours <= 0 || markets.indexOf(b.market) === -1) return;
@@ -829,18 +995,20 @@
       if (seenPaid.has(p.eid) || p.hours <= 0) return;
       var who = personOfEid(p.eid);
       if (!who) { otherClients++; return; }
-      lines.push(line('notBilled', { eid: p.eid, badge: who.badge || '', name: who.name || p.name,
-        market: who.market || '', location: '', hours: 0, submittedAt: '' }, p, round2(-p.hours), 'eid', false));
+      lines.push(explain(line('notBilled', { eid: p.eid, badge: who.badge || '', name: who.name || p.name,
+        market: who.market || '', location: '', hours: 0, submittedAt: '' }, p, round2(-p.hours), 'eid', false),
+        breakdowns.get(p.eid)));
     });
 
-    var ORDER = { unpaid: 0, notPaid: 1, notBilled: 2, overpaid: 3, match: 4 };
+    var ORDER = { unpaid: 0, notPaid: 1, notBilled: 2, overpaid: 3, explained: 4, match: 5 };
     lines.sort(function (a, b) {
       return ORDER[a.kind] - ORDER[b.kind] || (b.addedAfterPayroll ? 1 : 0) - (a.addedAfterPayroll ? 1 : 0) ||
         Math.abs(b.diff) - Math.abs(a.diff) || String(a.name).localeCompare(String(b.name));
     });
-    var summary = { match: 0, unpaid: 0, overpaid: 0, notPaid: 0, notBilled: 0, addedAfterPayroll: 0,
-      unpaidHours: 0, overpaidHours: 0, notPaidHours: 0, notBilledHours: 0, otherClients: otherClients,
-      byName: 0, markets: markets, unsubmitted: unsubmitted };
+    var summary = { match: 0, unpaid: 0, overpaid: 0, notPaid: 0, notBilled: 0, explained: 0, addedAfterPayroll: 0,
+      unpaidHours: 0, overpaidHours: 0, notPaidHours: 0, notBilledHours: 0, explainedHours: 0, otherClients: otherClients,
+      byName: 0, markets: markets, unsubmitted: unsubmitted, corrections: 0,
+      summaries: (input.summaries || []).filter(Boolean).map(function (s) { return s.branch; }) };
     lines.forEach(function (l) {
       summary[l.kind]++;
       if (l.addedAfterPayroll) summary.addedAfterPayroll++;
@@ -849,8 +1017,35 @@
       if (l.kind === 'overpaid') summary.overpaidHours = round2(summary.overpaidHours - l.diff);
       if (l.kind === 'notPaid') summary.notPaidHours = round2(summary.notPaidHours + l.beeline);
       if (l.kind === 'notBilled') summary.notBilledHours = round2(summary.notBilledHours + l.paid);
+      if (l.kind === 'explained') summary.explainedHours = round2(summary.explainedHours + Math.abs(l.diff));
+      if (l.corrections && l.corrections.length) summary.corrections++;
     });
     return { lines: lines, summary: summary };
+  }
+  /* Sets a line beside its Branch Summary breakdown. A mismatch is explained
+     when the summary accounts for both sides: its GEODIS hours for the week
+     equal Beeline's, and all its lines add up to what the register paid. A
+     check with hours the summary does not show stays a difference, and says
+     so. A match is left a match,
+     with any corrections on its check still listed. A Beeline-above-paid line
+     submitted after payroll ran keeps its kind: that is time billed and not
+     paid, whatever else the check held. */
+  function explain(l, b) {
+    if (!b) return l;
+    l.breakdown = { geodis: b.geodis, otherClient: b.otherClient, pto: b.pto, otherPay: b.otherPay, priorWeek: b.priorWeek, total: b.total };
+    if (b.corrections.length) l.corrections = b.corrections.slice(0, 20);
+    l.because = breakdownText(b);
+    if (l.kind === 'match') return l;
+    var paysUp = Math.abs(round2(l.paid - b.total)) <= MATCH_TOLERANCE;
+    if (!l.addedAfterPayroll && paysUp && Math.abs(round2(l.beeline - b.geodis)) <= MATCH_TOLERANCE) {
+      l.was = l.kind;
+      l.kind = 'explained';
+    } else if (!paysUp) {
+      l.because = (l.because ? l.because + ' · ' : '') + 'the summary shows ' + b.total + ' h of the ' + l.paid + ' h paid';
+    } else if (b.geodis !== l.beeline) {
+      l.because = (l.because ? l.because + ' · ' : '') + b.geodis + ' h GEODIS this week by the summary';
+    }
+    return l;
   }
   function line(kind, b, p, diff, via, addedAfterPayroll) {
     var out = {
@@ -876,6 +1071,7 @@
     notPaid: 'In Beeline, not paid',
     notBilled: 'Paid, not in Beeline',
     overpaid: 'Paid above Beeline',
+    explained: 'Explained by branch summary',
     match: 'Matches'
   };
 
@@ -909,6 +1105,10 @@
     registerNameKeys: registerNameKeys,
     beelineNameKey: beelineNameKey,
     reconcileRegisters: reconcileRegisters,
+    parseBranchSummary: parseBranchSummary,
+    summaryBreakdowns: summaryBreakdowns,
+    breakdownText: breakdownText,
+    payCodeOf: payCodeOf,
     MATCH_TOLERANCE: MATCH_TOLERANCE,
     REGISTER_KINDS: REGISTER_KINDS
   };

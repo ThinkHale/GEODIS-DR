@@ -268,6 +268,7 @@ function plxPaths(market) {
 }
 const PAYROLL_DIR = 'payroll/periods';    // {weekEnding}.json
 const REGISTER_DIR = 'payroll/registers'; // {weekEnding}/{branch}.json -- what each branch actually paid
+const SUMMARY_DIR = 'payroll/branch-summaries'; // {weekEnding}/{branch}.json -- the BBR: what each check was made of
 /* Hour changes on closed weeks that nobody has marked reviewed yet: the list
    the Tasks queue derives its "hours changed" tasks from. Kept beside the
    periods so the queue does not have to read every week to find them. */
@@ -2097,6 +2098,9 @@ async function handleTimesheets(req, res) {
 
 /* ---------- the weekly payroll register ----------
    POST ?payrollRegister=1 { fileBase64, fileName }   (sync key; one flow per branch inbox)
+        the same call takes a "[branch] Branch Summary [week]" workbook: it is
+        told apart by its BBR sheet (Emp ID, Pay/Bill Type) and kept beside the
+        registers, to explain the differences (Payroll.parseBranchSummary)
    GET  ?payrollRegister=1                            -> { weeks: [...] }
    GET  ?payrollRegister=1&week=YYYY-MM-DD            -> registers + paid vs Beeline
 
@@ -2138,7 +2142,18 @@ async function registersOfWeek(week) {
   }
   return out.sort((a, b) => String(a.branch).localeCompare(String(b.branch)));
 }
+async function summariesOfWeek(week) {
+  const [files] = await bucket.getFiles({ prefix: SUMMARY_DIR + '/' + week + '/' });
+  const out = [];
+  for (const f of files) {
+    if (!/\.json$/.test(f.name)) continue;
+    const s = await readJsonFile(f.name);
+    if (s && Array.isArray(s.lines)) out.push(s);
+  }
+  return out.sort((a, b) => String(a.branch).localeCompare(String(b.branch)));
+}
 async function registerComparison(week, registers) {
+  const summaries = await summariesOfWeek(week);
   const period = await readJsonFile(PAYROLL_DIR + '/' + week + '.json');
   const snaps = Array.isArray(period.snapshots) ? period.snapshots : [];
   const latest = snaps.length ? snaps[snaps.length - 1] : null;
@@ -2152,6 +2167,7 @@ async function registerComparison(week, registers) {
   const result = Payroll.reconcileRegisters({
     registers: registers,
     beeRows: beeRows,
+    summaries: summaries,
     eidOfBadge: badge => crm.eidOfBadge.get(String(badge)) || '',
     personOfEid: eid => {
       const p = crm.byEid.get(String(eid));
@@ -2159,6 +2175,8 @@ async function registerComparison(week, registers) {
     }
   });
   result.beeline = latest ? { takenAt: latest.takenAt || '', people: beeRows.length } : null;
+  result.summaries = summaries.map(s => ({ branch: s.branch, weekEnding: s.weekEnding, fileName: s.fileName,
+    receivedAt: s.receivedAt, people: s.people, corrections: s.corrections }));
   if (!latest) result.summary.note = 'No Beeline hours have arrived for this week yet, so nothing could be compared.';
   return result;
 }
@@ -2184,7 +2202,7 @@ async function handlePayrollRegister(req, res) {
     if (MarketAccess.hasRestriction(actor)) {
       lines = MarketAccess.filterRecords(actor, 'payroll', lines, await datedMarketContext());
     }
-    res.status(200).json({ ok: true, week: week, registers: about, beeline: result.beeline,
+    res.status(200).json({ ok: true, week: week, registers: about, beeline: result.beeline, summaries: result.summaries,
       summary: MarketAccess.hasRestriction(actor) ? null : result.summary, lines: lines });
     return;
   }
@@ -2194,6 +2212,13 @@ async function handlePayrollRegister(req, res) {
   const b64 = String(body.fileBase64 || body.file || '');
   if (!b64) { res.status(400).json({ ok: false, error: 'Missing fileBase64' }); return; }
   const fileName = String(body.fileName || '').slice(0, 200);
+  /* The flows post every attachment, and the Branch Summary emails carry
+     signature images. Anything that is not a spreadsheet is passed over with
+     a 200, so the run does not fail over a logo. */
+  if (fileName && !/\.(csv|xlsx|xlsm|xls|txt)$/i.test(fileName)) {
+    res.status(200).json({ ok: true, skipped: true, fileName, note: 'Not a spreadsheet; nothing was read.' });
+    return;
+  }
   const buffer = flowAttachment(b64);
   let aoa;
   try {
@@ -2204,6 +2229,7 @@ async function handlePayrollRegister(req, res) {
     res.status(400).json({ ok: false, fileName, error: 'The register could not be read: ' + err.message + '. Nothing was saved.' });
     return;
   }
+  if (isBranchSummary(aoa)) { await saveBranchSummary(res, aoa, fileName); return; }
   const reg = Payroll.parseRegister(aoa, fileName);
   if (!reg.rows.length || !reg.weekEnding || !reg.branch) {
     res.status(400).json({ ok: false, fileName, warnings: reg.warnings,
@@ -2219,6 +2245,32 @@ async function handlePayrollRegister(req, res) {
   res.status(200).json({ ok: true, fileName, branch: reg.branch, branchName: reg.branchName,
     weekEnding: reg.weekEnding, checkDate: reg.checkDate, ranAt: reg.ranAt, people: reg.people, hours: reg.hours,
     summary: result.summary, warnings: reg.warnings });
+}
+
+function isBranchSummary(aoa) {
+  return (aoa || []).slice(0, 10).some(row => Array.isArray(row) &&
+    row.some(c => /^emp id$/i.test(String(c || '').trim())) &&
+    row.some(c => /^pay\/bill type$/i.test(String(c || '').trim())));
+}
+async function saveBranchSummary(res, aoa, fileName) {
+  const sum = Payroll.parseBranchSummary(aoa, fileName);
+  if (!sum.lines.length || !sum.weekEnding || !sum.branch) {
+    res.status(400).json({ ok: false, fileName, warnings: sum.warnings,
+      error: (sum.warnings[0] || 'The Branch Summary had no pay lines.') + ' Nothing was saved.' });
+    return;
+  }
+  const branchKey = sum.branch.replace(/[^0-9A-Za-z+_-]/g, '').slice(0, 40);
+  sum.receivedAt = new Date().toISOString();
+  await bucket.file(SUMMARY_DIR + '/' + sum.weekEnding + '/' + branchKey + '.json').save(JSON.stringify(sum), {
+    contentType: 'application/json', metadata: { cacheControl: 'no-cache, max-age=0' }
+  });
+  const registers = await registersOfWeek(sum.weekEnding);
+  const result = registers.length ? await registerComparison(sum.weekEnding, registers) : null;
+  res.status(200).json({ ok: true, kind: 'branchSummary', fileName, branch: sum.branch, weekEnding: sum.weekEnding,
+    lines: sum.lines.length, people: sum.people, corrections: sum.corrections,
+    summary: result ? result.summary : null,
+    note: registers.length ? undefined : 'No payroll register for this week yet; the summary is kept for when it arrives.',
+    warnings: sum.warnings });
 }
 
 /* ---------- the live PLX workbook ----------

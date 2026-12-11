@@ -72,12 +72,15 @@ const registerWeek = {
   ok: true, week: '2026-12-06',
   registers: [{ branch: '20062', branchName: 'Shorewood, IL', ranAt: '2026-12-09T17:20', people: 4, hours: 150 }],
   beeline: { takenAt: '2026-12-11T12:00:00Z', people: 4 },
+  summaries: [{ branch: '20062', weekEnding: '2026-12-06', people: 4, corrections: 1 }],
   lines: [
     { kind: 'unpaid', name: 'Cara Kim', badge: '777003', eid: '9000003', paid: 30, beeline: 38, diff: 8,
       submittedAt: '2026-12-10T14:12', ranAt: '2026-12-09T17:20', addedAfterPayroll: true, branch: '20062', market: 'Chicago', via: 'eid' },
     { kind: 'notPaid', name: 'Ida Moss', badge: '777009', eid: '', paid: 0, beeline: 24, diff: 24, branch: '', market: 'Chicago' },
     { kind: 'overpaid', name: 'Dan Lopez', badge: '777004', eid: '9000004', paid: 48, beeline: 40, diff: -8, branch: '20062', market: 'Chicago', via: 'eid' },
     { kind: 'match', name: 'Ava Reed', badge: '777001', eid: '9000001', paid: 40, beeline: 40, diff: 0, branch: '20062', market: 'Chicago', via: 'eid' },
+    { kind: 'explained', was: 'overpaid', name: 'Eli Park', badge: '777005', eid: '9000005', paid: 39, beeline: 11, diff: -28,
+      branch: '20062', market: 'Chicago', via: 'eid', because: '28 h for another client · corrections: MCR WE 11/29 (51PT)' },
     { kind: 'overpaid', name: 'Nia Ford', badge: '300501', eid: '9000501', paid: 44, beeline: 36, diff: -8, branch: '30080', market: 'Granite City', via: 'eid' }
   ]
 };
@@ -290,6 +293,11 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('the register is named, with when it ran', /20062/.test(d.body.textContent) && /ran 12\/9 5:20 PM/.test(d.body.textContent));
   t('hours added after payroll are bannered', /Beeline hours submitted after payroll ran/.test(d.body.textContent));
   t('the differences are listed, matches left out', !!rowFor('Cara Kim') && !!rowFor('Ida Moss') && !!rowFor('Dan Lopez') && !rowFor('Ava Reed'));
+  t('explained lines are left out of the differences', !rowFor('Eli Park'));
+  t('the branch summary is named, and the branch without one', /Branch summary for 20062/.test(d.body.textContent) &&
+    !/none for/.test(d.body.textContent));
+  t('explained ones are counted', $$('.metric').some(m => /Explained/.test(m.textContent) &&
+    m.querySelector('.metric-value').textContent.trim() === '1' && /28 hrs by branch summary/.test(m.textContent)));
   t('after payroll is flagged on the row', !!rowFor('Cara Kim').querySelector('.cov-flag.bad') && !rowFor('Dan Lopez').querySelector('.cov-flag.bad'));
   t('not paid shows no paid hours', /—/.test(rowFor('Ida Moss').children[2].textContent));
   const kind = $('#paid-kind');
@@ -302,6 +310,8 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   kind2.dispatchEvent(new w.Event('change', { bubbles: true }));
   await settle(20);
   t('"everyone" includes the matches', !!rowFor('Ava Reed'));
+  t('an explained line says why', !!rowFor('Eli Park') && /28 h for another client/.test(rowFor('Eli Park').textContent) &&
+    /Explained by branch summary/.test(rowFor('Eli Park').textContent));
   /* The header's market picker scopes this tab like the rest of the tool:
      rows, counts and the export all follow it. */
   const pick = m => { const mp = $('#market-picker'); mp.value = m; mp.dispatchEvent(new w.Event('change', { bubbles: true })); };

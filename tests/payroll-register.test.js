@@ -220,6 +220,84 @@ console.log('— paid vs Beeline —');
   t('an open identity on both sides still matches by name', of('W9') && of('W9').via === 'name' && of('W9').eid === 'E5');
 }
 
+console.log('— the Branch Summary (BBR) —');
+const BBR_HEAD = ['Client Name', 'Emp ID', 'Employee Name', 'Assignment #', 'Wk Ending', 'Pay/Bill Type', 'Pay Rate',
+  'OT Pay Rate', 'DT Pay Rate', 'Total Pay Hrs', 'Pay Hours', 'OT Hours', 'DT Hours', 'Gross Pay', 'Bill Rate', 'OT Rate',
+  'DT Rate', 'Total Bill Hrs', 'Bill Hours', 'OT Hours', 'DT Hours', 'ACA Hours', 'Total Bill', 'Processing method'];
+const bbr = (client, eid, week, type, hours, method) => {
+  const r = new Array(BBR_HEAD.length).fill('');
+  Object.assign(r, { 0: client, 1: eid, 2: 'Somebody', 3: 'A' + eid, 4: week, 5: type, 6: '$20.00000',
+    9: '$' + hours.toFixed(5).replace('$-', '-$'), 13: '$800.00000', 23: method || 'Payroll' });
+  if (hours < 0) r[9] = '-$' + Math.abs(hours).toFixed(5);
+  return r;
+};
+const G = 'GEODIS/Beeline/Lego/Bolingbrook', OTHER = 'Old World Logistics';
+const bbrBook = (branch, rows) => {
+  const wb = XLSX.utils.book_new();
+  const aoa = [['Branch: ' + branch, 'Branch Balancing Report - Pay Items'], BBR_HEAD].concat(rows)
+    .concat([['Sub Total - ', '', '', '', '', '', '', '', '', 999], [], ['Branch: ' + branch, 'Branch Balancing Report - Pay Items'], BBR_HEAD]);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'BBR');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Assgn Num', 'Employee Id']]), 'Timecard Management Tool');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+};
+const bookAoa = buf => { const wb = XLSX.read(buf, { type: 'buffer' });
+  return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' }); };
+{
+  const sum = P.parseBranchSummary(bookAoa(bbrBook('20062', [
+    bbr(G, 'S1', '12/6/2026', '51R - Regular Pay', 11.16), bbr(OTHER, 'S1', '12/6/2026', '51R - Regular Pay', 28),
+    bbr(G, 'S1', '11/29/2026', '51PT - Mandated PTO', 0, 'MCR'),
+    bbr(G, 'S2', '12/6/2026', '51R - Regular Pay', 51.07), bbr(G, 'S2', '12/6/2026', '51V - Vacation', 10),
+    bbr(G, 'S3', '12/6/2026', '51R - Regular Pay', 52.53), bbr(G, 'S3', '12/6/2026', '51RI - Regular Incentive', 1),
+    bbr(G, 'S3', '11/29/2026', '51RI - Regular Incentive', 0, 'MCR'),
+    bbr(G, 'S4', '12/6/2026', '51R - Regular Pay', 48.43), bbr(G, 'S4', '11/29/2026', '51SU - Show up Pay', -4, 'PBA'),
+    bbr(G, 'S5', '12/5/2026', '51R - Regular Pay', 40), bbr(G, 'S5', '11/22/2026', '510R - Regular Time', 6, 'PBA'),
+    bbr(G, 'S6', '12/6/2026', '51R - Regular Pay', 30),
+    bbr(G, 'S7', '12/6/2026', '51R - Regular Pay', 30)
+  ])), '20062 Branch Summary 12.06.2026.xlsx');
+  t('a Branch Summary is read: branch, week, every pay line', sum.branch === '20062' && sum.weekEnding === '2026-12-06' &&
+    sum.lines.length === 14 && sum.people === 7 && !sum.warnings.length);
+  t('subtotals and the repeated header are skipped', !sum.lines.some(l => /sub total|emp id/i.test(l.eid)));
+  t('pay codes and kinds', sum.lines[0].code === '51R' && sum.lines[0].kind === 'worked' && sum.lines[4].kind === 'pto' &&
+    sum.lines[6].kind === 'otherPay' && sum.lines[11].kind === 'worked');
+  t('"$" hours and negative hours read', sum.lines[0].hours === 11.16 && sum.lines[9].hours === -4);
+  t('a Saturday week ending is the same week', sum.lines.filter(l => l.eid === 'S5')[0].current === true);
+  t('an earlier week ending is not', sum.lines.filter(l => l.eid === 'S5')[1].current === false);
+  t('names, rates and pay are not kept', !JSON.stringify(sum).includes('Somebody') && !JSON.stringify(sum).includes('800'));
+  t('corrections count hour and PTO lines for earlier weeks, not incentives', sum.corrections === 2);
+  t('a sheet that is not a summary is refused', P.parseBranchSummary([['First Name', 'Units']]).warnings.length === 1);
+
+  const people = { S1: 'B1', S2: 'B2', S3: 'B3', S4: 'B4', S5: 'B5', S6: 'B6', S7: 'B7' };
+  const reg = { branch: '20062', ranAt: '2026-12-09T17:20', rows: [
+    { eid: 'S1', name: 'ONE, A', hours: 39.16 }, { eid: 'S2', name: 'TWO, B', hours: 61.07 },
+    { eid: 'S3', name: 'THREE, C', hours: 53.53 }, { eid: 'S4', name: 'FOUR, D', hours: 44.43 },
+    { eid: 'S5', name: 'FIVE, E', hours: 46 }, { eid: 'S6', name: 'SIX, F', hours: 34 }, { eid: 'S7', name: 'SEVEN, G', hours: 30 },
+    { eid: 'N1', name: 'NONE, H', hours: 20 }] };
+  const beeRows = [['B1', 11.16], ['B2', 51.07], ['B3', 52.53], ['B4', 48.43], ['B5', 40], ['B6', 30], ['B7', 34, '2026-12-10T08:00'], ['B8', 22]]
+    .map(([badge, hours, at]) => ({ badge, name: 'X ' + badge, hours, market: 'Chicago', submittedAt: at || '2026-12-07T06:00' }));
+  const eidOfBadge = b => ({ B1: 'S1', B2: 'S2', B3: 'S3', B4: 'S4', B5: 'S5', B6: 'S6', B7: 'S7', B8: 'N1' })[b] || '';
+  const personOfEid = e => ({ S1: 1, S2: 1, S3: 1, S4: 1, S5: 1, S6: 1, S7: 1, N1: 1 })[e] ? { badge: people[e] || 'B8', market: 'Chicago' } : null;
+  const without = P.reconcileRegisters({ registers: [reg], beeRows, eidOfBadge, personOfEid });
+  const out = P.reconcileRegisters({ registers: [reg], beeRows, eidOfBadge, personOfEid, summaries: [sum] });
+  const of = e => out.lines.filter(l => l.eid === e)[0];
+  t('without a summary they are differences', without.summary.overpaid === 5 && without.summary.explained === 0);
+  t('hours for another client explain paid above Beeline', of('S1').kind === 'explained' && of('S1').was === 'overpaid' &&
+    /28 h for another client/.test(of('S1').because) && of('S1').breakdown.otherClient === 28);
+  t('and the MCR for an earlier week is listed', of('S1').corrections.length === 1 && of('S1').corrections[0].method === 'MCR' &&
+    /MCR WE 11\/29 \(51PT\)/.test(of('S1').because));
+  t('vacation explains it', of('S2').kind === 'explained' && /10 h vacation\/PTO/.test(of('S2').because));
+  t('a one-unit incentive explains it; its MCR is not a correction', of('S3').kind === 'explained' &&
+    /1 h incentive/.test(of('S3').because) && !of('S3').corrections);
+  t('a reversal for an earlier week explains Beeline above paid', of('S4').kind === 'explained' && of('S4').was === 'unpaid');
+  t('GEODIS hours for an earlier week explain it', of('S5').kind === 'explained' && /6 h for an earlier week/.test(of('S5').because));
+  t('a check with hours the summary does not show stays a difference', of('S6').kind === 'overpaid' &&
+    of('S6').breakdown.geodis === 30 && /the summary shows 30 h of the 34 h paid/.test(of('S6').because));
+  t('hours submitted after payroll ran stay Beeline above paid', of('S7').kind === 'unpaid' && of('S7').addedAfterPayroll);
+  t('somebody not on the summary is untouched', of('N1').kind === 'unpaid' && !of('N1').breakdown);
+  t('the summary counts them', out.summary.explained === 5 && out.summary.explainedHours === 49 &&
+    out.summary.summaries.join() === '20062' && out.summary.corrections === 2);
+  t('explained sorts after the differences', out.lines.map(l => l.kind).indexOf('explained') > out.lines.map(l => l.kind).lastIndexOf('overpaid'));
+}
+
 console.log('— through the endpoint —');
 (async () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'functions', 'index.js'), 'utf8');
@@ -254,9 +332,9 @@ console.log('— through the endpoint —');
   const quiet = Object.assign({}, console, { warn() {}, log() {} });
   const built = new Function('bucket', 'NOTES_ORIGIN', 'SYNC_KEY', 'XLSX', 'Core', 'Payroll', 'MarketAccess', 'Buffer',
     'console', 'requireUser',
-    code + '\nreturn { handlePayrollRegister, REGISTER_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH };')(
+    code + '\nreturn { handlePayrollRegister, REGISTER_DIR, SUMMARY_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH };')(
     bucket, 'https://geodis.ebtools.pro', { value: () => KEY }, XLSX, Core, P, MarketAccess, Buffer, quiet, auth.requireUser);
-  const { handlePayrollRegister, REGISTER_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH } = built;
+  const { handlePayrollRegister, REGISTER_DIR, SUMMARY_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH } = built;
   const mkRes = () => { const r = { code: null, body: null, set() { return r; }, status(c) { r.code = c; return r; },
     json(b) { r.body = b; return r; }, send(b) { r.body = b; return r; } }; return r; };
   const post = async (text, name, key) => {
@@ -299,6 +377,10 @@ console.log('— through the endpoint —');
   t('a file that is not a register is refused and nothing saved', r.code === 400 && /not a payroll register/.test(r.body.error) &&
     !Object.keys(files).some(k => k.startsWith(REGISTER_DIR)));
 
+  r = await post('not really a picture', 'image002.png');
+  t('a signature image is passed over, not refused', r.code === 200 && r.body.skipped === true &&
+    !Object.keys(files).some(k => k.startsWith(REGISTER_DIR)));
+
   r = await post(reg20062, 'pr142-1288-20261209172028.csv');
   t('a register is accepted', r.code === 200 && r.body.branch === '20062' && r.body.weekEnding === '2026-12-06' && r.body.people === 4);
   t('stored by week and branch', !!files[REGISTER_DIR + '/2026-12-06/20062.json']);
@@ -334,6 +416,32 @@ console.log('— through the endpoint —');
   g = await get({ week: '2026-12-06' });
   t('the next Beeline pull is compared on the next read',
     g.body.lines.filter(l => l.badge === '215001')[0].kind === 'unpaid' && g.body.summary.addedAfterPayroll === 2);
+
+  // The Branch Summary comes through the same call.
+  p.snapshots.push({ takenAt: '2026-12-12T12:00:00Z', rows: p.snapshots[1].rows.map(x => Object.assign({}, x,
+    x.badge === '215003' ? { hours: 30 } : {})) });
+  files[PAYROLL_DIR + '/2026-12-06.json'] = JSON.stringify(p);
+  g = await get({ week: '2026-12-06' });
+  t('before the summary, Cara is paid above Beeline', g.body.lines.filter(l => l.badge === '215003')[0].kind === 'overpaid' &&
+    g.body.summaries.length === 0);
+  const sumBook = bbrBook('20062', [bbr(G, '9000003', '12/6/2026', '51R - Regular Pay', 30),
+    bbr(G, '9000003', '12/6/2026', '51RI - Regular Incentive', 2), bbr(G, '9000001', '12/6/2026', '51R - Regular Pay', 40)]);
+  t('no key, no summary', (await post(sumBook, '20062 Branch Summary 12.06.2026.xlsx', '')).code === 401 &&
+    !Object.keys(files).some(k => k.startsWith(SUMMARY_DIR)));
+  r = await post(sumBook, '20062 Branch Summary 12.06.2026.xlsx');
+  t('a Branch Summary is told apart and accepted', r.code === 200 && r.body.kind === 'branchSummary' &&
+    r.body.branch === '20062' && r.body.weekEnding === '2026-12-06' && r.body.people === 2);
+  t('stored beside the registers, not as one', !!files[SUMMARY_DIR + '/2026-12-06/20062.json'] &&
+    Object.keys(files).filter(k => k.startsWith(REGISTER_DIR + '/2026-12-06/')).length === 2);
+  t('the post answers with the comparison', r.body.summary.explained === 1);
+  g = await get({ week: '2026-12-06' });
+  const cara = g.body.lines.filter(l => l.badge === '215003')[0];
+  t('Cara is explained, with the reason', cara.kind === 'explained' && /2 h incentive/.test(cara.because));
+  t('the read lists the summary', g.body.summaries.length === 1 && g.body.summaries[0].branch === '20062');
+  t('the weeks list still comes from the registers', (await get({})).body.weeks.join() === '2026-12-06');
+  r = await post(bbrBook('30080', [bbr(G, '9000009', '11/29/2026', '51R - Regular Pay', 40)]), '30080 Branch Summary 11.29.2026.xlsx');
+  t('a summary before its register is kept for later', r.code === 200 && r.body.summary === null && /No payroll register/.test(r.body.note) &&
+    !!files[SUMMARY_DIR + '/2026-11-29/30080.json']);
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

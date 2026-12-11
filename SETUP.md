@@ -617,6 +617,56 @@ associates: 33 in the week ending 2026-12-06. Without its register, those
 people show as *In Beeline, not paid*. Another branch found doing the same
 needs a fourth copy of the flow, with its own Subject Filter.
 
+### The Branch Summary
+
+After payroll closes, Time Collection sends "[branch] Branch Summary [MM.DD.YYYY]"
+for 20062 and 30080 (there is none for 20078). Its first sheet, **BBR**, breaks
+each check into pay lines with the client, week ending, pay type and
+processing method (Payroll, MCR for a manual add, PBA for an adjustment). The
+register says how many hours were paid; the BBR says what they were.
+
+It goes to the same `?payrollRegister=1` call. The server recognizes it by its
+`Emp ID` and `Pay/Bill Type` columns and stores it at
+`payroll/branch-summaries/<week ending>/<branch>.json`. Only the employee
+number, client, week, pay code, method and hours are stored, not names or pay.
+A summary that arrives before its register is kept until the register comes.
+
+| Flow | Trigger folder | Subject Filter |
+|---|---|---|
+| **Branch Summary 20062 - GEODIS** | Inbox › Automations › **20062 Payroll** | `20062 Branch` |
+| **Branch Summary 30080 - GEODIS** | **Inbox** | `30080 Branch Summary` |
+
+Both are Save As copies of the register flows and use the same HTTP step. The
+20062 subject is "Branch summary" with a lower-case s, so its filter stops at
+"Branch". It shares **20062 Payroll** with the two Chicago register flows; the
+subjects keep them apart, since none of the three filters matches another's
+email. Any attachment that is not a spreadsheet (signature images) gets a
+200 with `skipped: true`.
+
+On Paid vs Beeline a difference becomes **Explained by branch summary** when
+the summary accounts for both sides of it:
+- its GEODIS hours worked for the week (51R/510R/510O) equal Beeline's, and
+- all of the person's lines add up to what the register paid.
+
+The rest of the check is then itemized: hours for another client, vacation or
+PTO, incentive/show-up/other pay units, and hours for an earlier week. Any MCR
+or PBA hour or PTO lines for an earlier week are listed as corrections.
+Incentive and shift-differential MCRs are not listed, because they are not
+hours.
+
+Lines the summary only partly explains keep their kind, with the breakdown
+attached. Hours submitted to Beeline after payroll ran always stay *Beeline
+above paid*.
+
+For the week ending 2026-12-06 it explained all 11 of the 20062 differences:
+- 28 hours for another client after a GEODIS assignment ended (2 people);
+- 10 hours of vacation (3 people);
+- a 1-unit regular incentive (4 people);
+- show-up and expense adjustments for earlier weeks (2 people).
+
+For every matching person, the summary's lines added up exactly to the
+register's hours.
+
 ### Check it
 
 To test without waiting for Wednesday, post a saved register:

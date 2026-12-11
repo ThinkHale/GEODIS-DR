@@ -3067,12 +3067,12 @@
       var paidLines = state.payroll.filteredPaid || [];
       downloadCsvFile('Payroll_Paid_vs_Beeline_' + (state.payroll.paidWeek || '') + '_' + suffix,
         ['Week ending', 'Associate', 'Badge', 'EID', 'What', 'Paid hours', 'Beeline hours', 'Difference',
-          'After payroll', 'In Beeline', 'Payroll ran', 'Branch', 'Market', 'Matched by'],
+          'After payroll', 'In Beeline', 'Payroll ran', 'Branch', 'Market', 'Matched by', 'Branch summary'],
         paidLines.map(function (l) {
           return [state.payroll.paidWeek, l.name || '', l.badge || '', l.eid || '', PayrollCore.REGISTER_KINDS[l.kind] || l.kind,
             l.kind === 'notPaid' ? '' : l.paid, l.kind === 'notBilled' ? '' : l.beeline, l.diff,
             l.addedAfterPayroll ? 'Yes' : 'No', l.submittedAt || '', l.ranAt || '', l.branch || '', l.market || '',
-            l.via === 'name' ? 'Name' : l.via === 'eid' ? 'Employee Number' : ''];
+            l.via === 'name' ? 'Name' : l.via === 'eid' ? 'Employee Number' : '', l.because || ''];
         }));
       state.shell.announcement = paidLines.length + ' filtered associates exported.';
     } else if (kind === 'hours') {
@@ -4384,6 +4384,7 @@
     notPaid: 'In Beeline, in a market these registers pay, and on none of them.',
     notBilled: 'A GEODIS associate who was paid but has no Beeline hours for the week.',
     overpaid: 'Paid more than Beeline shows: often PTO, which is paid and not billed, or a correction to an earlier week paid on this check.',
+    explained: 'Paid and Beeline differ, and the branch summary shows why: the GEODIS hours worked that week match Beeline, and the rest of the check was another client, PTO, incentive or show-up pay, or an earlier week.',
     match: 'Paid and billed the same.'
   };
   function payrollPaid() {
@@ -4416,7 +4417,7 @@
     var after = all.filter(function (l) { return l.addedAfterPayroll; }).length;
     var q = state.query.trim().toLowerCase();
     var lines = all.filter(function (l) {
-      if (pr.paidKind === 'issues' && l.kind === 'match') return false;
+      if (pr.paidKind === 'issues' && (l.kind === 'match' || l.kind === 'explained')) return false;
       if (pr.paidKind === 'after' && !l.addedAfterPayroll) return false;
       if (pr.paidKind !== 'issues' && pr.paidKind !== 'after' && pr.paidKind !== 'all' && l.kind !== pr.paidKind) return false;
       if (q && searchText(profile(l.badge), [l.name, l.badge, l.eid, l.market, l.location, l.branch].join(' '))
@@ -4430,13 +4431,22 @@
     }).join('<br>');
     var bee = d.beeline;
     var signed = function (n) { return (n > 0 ? '+' : '') + n; };
+    var sums = d.summaries || [];
+    var paidBranches = regs.map(function (r) { return String(r.branch); });
+    var withSummary = sums.map(function (s) { return String(s.branch); });
+    var missing = paidBranches.filter(function (b) { return withSummary.indexOf(b) === -1; });
+    var sumLine = sums.length
+      ? 'Branch summary for ' + sums.map(function (s) { return '<b>' + esc(s.branch) + '</b>'; }).join(', ') +
+        ' explains differences by pay type, client and week' +
+        (missing.length ? '; none for ' + esc(missing.join(', ')) : '') + '.'
+      : 'No branch summary for this week yet. When the "Branch Summary" email arrives, differences it accounts for move to "Explained".';
 
     return picker +
       '<section class="suite-panel plx-bar"><div class="plx-info"><strong>Registers for this week</strong>' +
       '<span>' + (regLine || 'None') + '</span>' +
       '<span>' + (bee ? 'Compared with the Beeline hours pulled ' + esc(shortWhen(bee.takenAt)) +
         ', and again with each pull after it.' : 'No Beeline hours have arrived for this week yet, so nothing could be compared.') +
-      '</span></div></section>' +
+      '</span><span>' + sumLine + '</span></div></section>' +
       '<div class="metric-strip">' +
       metric('Beeline above paid', count('unpaid'), signed(sumOf('unpaid', function (l) { return l.diff; })) + ' hrs · ' +
         after + ' after payroll', count('unpaid') ? 'orange' : 'green') +
@@ -4444,6 +4454,7 @@
         count('notPaid') ? 'orange' : 'green') +
       metric('Paid, not in Beeline', count('notBilled'), sumOf('notBilled', function (l) { return l.paid; }) + ' hrs') +
       metric('Paid above Beeline', count('overpaid'), sumOf('overpaid', function (l) { return -l.diff; }) + ' hrs') +
+      metric('Explained', count('explained'), sumOf('explained', function (l) { return Math.abs(l.diff); }) + ' hrs by branch summary', 'green') +
       metric('Match', count('match'), 'of ' + all.length + ' associates') +
       '</div>' +
       (after ? '<div class="warn-banner"><b>' + after + '</b> associate' + (after === 1 ? ' has' : 's have') +
@@ -4451,7 +4462,7 @@
       '<section class="suite-panel"><div class="suite-panel-head"><h2>Paid vs Beeline</h2></div>' +
       '<div class="filter-row payroll-filter-row"><label class="filter-control filter-search"><span>Search</span>' +
       '<input class="suite-input" id="suite-search" value="' + esc(state.query) + '" placeholder="Associate, badge, EID or site…"></label>' +
-      attendanceSelect('paid-kind', 'Show', pr.paidKind, [['issues', 'Everything that differs'], ['after', 'Added after payroll']]
+      attendanceSelect('paid-kind', 'Show', pr.paidKind, [['issues', 'Differences not explained'], ['after', 'Added after payroll']]
         .concat(Object.keys(PayrollCore.REGISTER_KINDS).map(function (k) { return [k, PayrollCore.REGISTER_KINDS[k]]; }))
         .concat([['all', 'Everyone']])) +
       '<button type="button" class="suite-btn" data-payroll-export="paid">Export filtered</button></div>' +
@@ -4461,14 +4472,16 @@
         lines.slice(0, MAX_ROWS).map(function (l) {
           var p = profile(l.badge);
           var bad = l.kind === 'unpaid' || l.kind === 'notPaid';
+          var good = l.kind === 'match' || l.kind === 'explained';
           return '<tr class="' + (l.addedAfterPayroll ? 'cov-row bad' : '') + '"><td>' +
             (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(p.name) + '</div>'
                : '<div class="name">' + esc(l.name || l.badge || l.eid) + '</div>') +
             '<div class="sub">' + esc([l.badge ? 'badge ' + l.badge : '', l.eid ? 'EID ' + l.eid : ''].filter(Boolean).join(' · ')) +
             (l.via === 'name' ? ' · matched by name' : '') + '</div></td>' +
-            '<td><span class="cov-status ' + (bad ? 'bad' : l.kind === 'match' ? '' : 'warn') + '">' +
+            '<td><span class="cov-status ' + (bad ? 'bad' : good ? '' : 'warn') + '">' +
             esc(PayrollCore.REGISTER_KINDS[l.kind] || l.kind) + '</span>' +
-            (l.addedAfterPayroll ? '<span class="cov-flag bad">after payroll</span>' : '') + '</td>' +
+            (l.addedAfterPayroll ? '<span class="cov-flag bad">after payroll</span>' : '') +
+            (l.because ? '<div class="sub">' + esc(l.because) + '</div>' : '') + '</td>' +
             '<td>' + (l.kind === 'notPaid' ? '—' : esc(l.paid)) + '</td>' +
             '<td>' + (l.kind === 'notBilled' ? '—' : esc(l.beeline)) + '</td>' +
             '<td class="' + (l.diff > 0 ? 'delta-up' : l.diff < 0 ? 'delta-down' : '') + '">' + esc(signed(l.diff)) + '</td>' +

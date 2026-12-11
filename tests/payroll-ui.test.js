@@ -7,7 +7,8 @@ const t = (n, c) => { if (c) pass++; else { fail++; console.log('  FAIL: ' + n);
 
 const records = [
   { badge: '215001', person: 'Luz Grachen', action: 'matched', actionLabel: 'M', reason: '', market: 'Chicago' },
-  { badge: '215002', person: 'Abel Munoz', action: 'matched', actionLabel: 'M', reason: '', market: 'Chicago' }
+  { badge: '215002', person: 'Abel Munoz', action: 'matched', actionLabel: 'M', reason: '', market: 'Chicago' },
+  { badge: '300501', person: 'Nia Ford', action: 'matched', actionLabel: 'M', reason: '', market: 'Granite City' }
 ];
 let stores = {
   attendance: [], timeOff: [], requisitions: [], performance: [], shifts: [],
@@ -70,7 +71,8 @@ const registerWeek = {
       submittedAt: '2026-12-10T14:12', ranAt: '2026-12-09T17:20', addedAfterPayroll: true, branch: '20062', market: 'Chicago', via: 'eid' },
     { kind: 'notPaid', name: 'Ida Moss', badge: '777009', eid: '', paid: 0, beeline: 24, diff: 24, branch: '', market: 'Chicago' },
     { kind: 'overpaid', name: 'Dan Lopez', badge: '777004', eid: '9000004', paid: 48, beeline: 40, diff: -8, branch: '20062', market: 'Chicago', via: 'eid' },
-    { kind: 'match', name: 'Ava Reed', badge: '777001', eid: '9000001', paid: 40, beeline: 40, diff: 0, branch: '20062', market: 'Chicago', via: 'eid' }
+    { kind: 'match', name: 'Ava Reed', badge: '777001', eid: '9000001', paid: 40, beeline: 40, diff: 0, branch: '20062', market: 'Chicago', via: 'eid' },
+    { kind: 'overpaid', name: 'Nia Ford', badge: '300501', eid: '9000501', paid: 44, beeline: 36, diff: -8, branch: '30080', market: 'Granite City', via: 'eid' }
   ]
 };
 const dom = new JSDOM(`<!doctype html><html><body class="suite-active">
@@ -291,6 +293,20 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   kind2.dispatchEvent(new w.Event('change', { bubbles: true }));
   await settle(20);
   t('"everyone" includes the matches', !!rowFor('Ava Reed'));
+  /* The header's market picker scopes this tab like the rest of the tool:
+     rows, counts and the export all follow it. */
+  const pick = m => { const mp = $('#market-picker'); mp.value = m; mp.dispatchEvent(new w.Event('change', { bubbles: true })); };
+  t('with all markets, both markets are listed', !!rowFor('Nia Ford') && !!rowFor('Cara Kim') && $$('.metric-value')[3].textContent.trim() === '2');
+  pick('Chicago');
+  await settle(20);
+  t('Chicago hides the Granite City associate', !rowFor('Nia Ford') && !!rowFor('Cara Kim') && !!rowFor('Ava Reed'));
+  t('and the counts are Chicago\'s alone', $$('.metric-value')[3].textContent.trim() === '1');
+  pick('Granite City');
+  await settle(20);
+  t('Granite City shows only its own', !!rowFor('Nia Ford') && !rowFor('Cara Kim') && !rowFor('Dan Lopez'));
+  t('its counts follow', $$('.metric-value')[3].textContent.trim() === '1' && $$('.metric-value')[0].textContent.trim() === '0');
+  pick('all');
+  await settle(20);
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

@@ -4379,7 +4379,10 @@
     }
     var d = pr.paid || {};
     var regs = d.registers || [];
-    var all = d.lines || [];
+    /* The header's market picker scopes this tab like every other: the counts,
+       the table and the export all read from the lines in the chosen market.
+       A line whose market cannot be resolved stays visible (recordInMarket). */
+    var all = (d.lines || []).filter(recordInMarket);
     var count = function (k) { return all.filter(function (l) { return l.kind === k; }).length; };
     var sumOf = function (k, f) { return Math.round(all.filter(function (l) { return l.kind === k; })
       .reduce(function (a, l) { return a + f(l); }, 0) * 100) / 100; };

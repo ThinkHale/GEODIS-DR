@@ -162,10 +162,15 @@ const upload = (kind, aoa, name) => {
   t('the payroll discrepancy appears', txt().indexOf('Eight hours missing') !== -1);
   t('nothing was written to make them appear',
     !posts.some(p => p.url && p.url.indexOf('tasks=1') !== -1));
-  t('a derived row offers no status dropdown, because it is owned elsewhere',
-    $$('tbody tr').filter(r => r.textContent.indexOf('Eight hours missing') !== -1)
-      .every(r => !r.querySelector('.status-select')));
-  t('it offers a way to the page that owns it instead',
+  /* A derived row's status control is the owning record's own: worked from
+     here or from the page it lives on, it is the same edit. */
+  const rowOf = n => $$('tbody tr').filter(r => r.textContent.indexOf(n) !== -1)[0];
+  const dSel = rowOf('Eight hours missing') && rowOf('Eight hours missing').querySelector('.status-select');
+  t('a derived discrepancy row carries the discrepancy\'s own status control',
+    !!dSel && dSel.dataset.statusKind === 'discrepancies' && dSel.dataset.status === 'D1' && dSel.value === 'Received');
+  const pSel = rowOf('Ann Reed') && rowOf('Ann Reed').querySelector('.status-select');
+  t('and a derived PTO row the request\'s', !!pSel && pSel.dataset.statusKind === 'timeoff' && pSel.dataset.status === 'TO1');
+  t('it still offers a way to the page that owns it',
     $$('tbody tr').some(r => r.textContent.indexOf('Eight hours missing') !== -1 &&
       r.querySelector('[data-open-source^="payroll|"]')));
   t('a legacy PTO task is no longer shown as a task', txt().indexOf('Olmes Molina') === -1);
@@ -468,6 +473,33 @@ const upload = (kind, aoa, name) => {
   t('opening the dialog and changing nothing writes nothing',
     posts.filter(p => p.url && p.url.indexOf('tasks=1') !== -1).length === idleWrites);
   t('and it still closes', !$('[data-task-edit-form]'));
+
+  console.log('— a task from another page is worked from either page —');
+  click($('[data-nav="tasks"]'));
+  await settle(30);
+  const before = posts.length;
+  const dRow = () => $$('tbody tr').filter(r => r.textContent.indexOf('Eight hours missing') !== -1)[0];
+  const sel = dRow().querySelector('.status-select');
+  sel.value = 'Corrected';
+  sel.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle(80);
+  const wrote = posts.slice(before).filter(p => p.url && p.body);
+  t('completing it on Tasks writes the discrepancy itself',
+    wrote.some(p => p.url.indexOf('discrepancies=1') !== -1 && p.body.id === 'D1' && p.body.status === 'Corrected'));
+  t('and no separate task record', !wrote.some(p => p.url.indexOf('tasks=1') !== -1));
+  t('it leaves the queue', !dRow());
+  click($('[data-nav="payroll"]'));
+  await settle(30);
+  t('Payroll hides it now it is done, by default', d.body.textContent.indexOf('Eight hours missing') === -1);
+  const ps = $('#payroll-status');
+  t('the default is "Anything still open"', !!ps && ps.value === 'open');
+  ps.value = 'all';
+  ps.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle(20);
+  t('asking for every status shows it, Corrected', /Eight hours missing/.test(d.body.textContent) &&
+    $$('tbody tr').some(r => r.textContent.indexOf('Eight hours missing') !== -1 &&
+      r.querySelector('.status-select') && r.querySelector('.status-select').value === 'Corrected'));
+  t('and "all" is kept in the address, since it is no longer the default', /[?&]status=all/.test(w.location.search));
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

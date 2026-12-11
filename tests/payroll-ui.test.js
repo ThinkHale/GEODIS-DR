@@ -31,6 +31,12 @@ let stores = {
       source: 'Payroll discrepancy form' }
   ]
 };
+/* One unreviewed hour change on a week the Hours tab is not showing: it is a
+   task, and reviewing it from the Tasks queue must review it on ITS week. */
+let openChanges = [
+  { id: 'CHG-tk1', kind: 'changed', badge: '215002', name: 'Abel Munoz', weekEnding: '2026-08-23', from: 40, to: 44,
+    delta: 4, at: '2026-08-27T12:00:00Z', afterClose: true, market: 'Chicago' }
+];
 const periods = {
   /* A week nobody recorded a close for. It closes on its own: the Wednesday
      after the week ending (Sun 23 Aug), at midnight. */
@@ -98,6 +104,9 @@ w.fetch = (url, opt) => {
       periods[wk].closesAt = body.closesAt;
     }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+  }
+  if (u.indexOf('payroll=1&open=1') !== -1) {
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ changes: openChanges }) });
   }
   if (u.indexOf('payrollRegister=1') !== -1) {
     const rw = u.match(/week=([\d-]+)/);
@@ -307,6 +316,26 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('its counts follow', $$('.metric-value')[3].textContent.trim() === '1' && $$('.metric-value')[0].textContent.trim() === '0');
   pick('all');
   await settle(20);
+
+  console.log('— an hour change is reviewed from the Tasks queue too —');
+  click($('[data-nav="tasks"]'));
+  await settle(40);
+  const hcRow = () => $$('tbody tr').filter(r => /Hours changed · Abel Munoz/.test(r.textContent))[0];
+  const rv = hcRow() && hcRow().querySelector('[data-payroll-review]');
+  t('the task offers Mark reviewed, for the change\'s own week', !!rv && rv.dataset.payrollReview === 'CHG-tk1' &&
+    rv.dataset.reviewWeek === '2026-08-23');
+  const nPosts = posts.length;
+  click(rv);
+  await settle(20);
+  const form = $('[data-payroll-review-form]');
+  form.querySelector('[name="note"]').value = 'Matches the corrected timecard';
+  form.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(60);
+  const rpost = posts.slice(nPosts).filter(p => p.url && p.body && p.body.review)[0];
+  t('it is reviewed on that week, whatever week the Hours tab last showed',
+    !!rpost && /week=2026-08-23/.test(rpost.url) && rpost.body.review.key === 'CHG-tk1' && rpost.body.review.reviewed === true &&
+    rpost.body.review.note === 'Matches the corrected timecard');
+  t('and it leaves the queue', !hcRow());
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

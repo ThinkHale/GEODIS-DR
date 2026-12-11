@@ -163,7 +163,8 @@
       // Paid vs Beeline: the weekly payroll registers. paidRequested stops a
       // render loop from asking twice; null weeks means not asked yet.
       paidWeeks: null, paidWeek: '', paid: null, paidLoading: false, paidKind: 'issues', paidRequested: false,
-      discrepancyStatus: 'all', discrepancyLocation: 'all', missingDate: false,
+      // Completed discrepancies are hidden until asked for: "Anything still open".
+      discrepancyStatus: 'open', discrepancyLocation: 'all', missingDate: false,
       afterCloseOnly: false, review: 'all',
       // Unreviewed hour changes on closed weeks, from the daily timesheet report.
       // Held here rather than in stores: they come from their own source and a
@@ -257,7 +258,7 @@
       state.pipeline.stages = String(params.get('stage') || '').slice(0, 200);
       state.pipeline.branch = params.get('branch') || 'all';
     } else if (state.view === 'payroll') {
-      state.payroll.discrepancyStatus = params.get('status') || 'all';
+      state.payroll.discrepancyStatus = params.get('status') || 'open';
       state.payroll.discrepancyLocation = routeSite(params, 'payroll');
       state.payroll.missingDate = params.get('missing') === '1';
       state.payroll.afterCloseOnly = params.get('afterClose') === '1';
@@ -736,7 +737,10 @@
     if (view === 'profile' && badge) params.set('badge', badge);
     if (state.market && state.market !== 'all') params.set('market', state.market);
     Object.keys(extras || {}).forEach(function (key) {
-      if (extras[key] != null && extras[key] !== '' && extras[key] !== 'all') params.set(key, extras[key]);
+      // Payroll's discrepancies default to "still open", so an explicit
+      // all-status choice has to be in the address to survive a reload.
+      var keepAll = view === 'payroll' && key === 'status';
+      if (extras[key] != null && extras[key] !== '' && (extras[key] !== 'all' || keepAll)) params.set(key, extras[key]);
     });
     return '?' + params.toString();
   }
@@ -744,7 +748,8 @@
     var extras = { q: state.query || '', record: state.highlightId || '' };
     if (state.view === 'settings') extras.tab = state.admin.tab;
     else if (state.view === 'payroll') {
-      extras.tab = state.payroll.tab; extras.status = state.payroll.discrepancyStatus;
+      extras.tab = state.payroll.tab;
+      extras.status = state.payroll.discrepancyStatus === 'open' ? '' : state.payroll.discrepancyStatus;
       extras[SITE_PARAM.payroll] = state.payroll.discrepancyLocation; extras.missing = state.payroll.missingDate ? '1' : '';
       extras.afterClose = state.payroll.afterCloseOnly ? '1' : ''; extras.review = state.payroll.review;
     } else if (state.view === 'associates') {
@@ -3940,6 +3945,28 @@
       '</section>';
   }
 
+  /* The record a derived task was made from, in its own collection. */
+  function derivedSource(t) {
+    var id = t && t.sourceId;
+    if (!id) return null;
+    var list = t.sourceKind === 'timeoff' ? state.stores.timeOff
+      : t.sourceKind === 'discrepancies' ? state.stores.discrepancies
+      : t.sourceKind === 'hourChanges' ? state.payroll.openChanges : null;
+    return (list || []).filter(function (r) { return r && r.id === id; })[0] || null;
+  }
+  function derivedTaskStatus(t) {
+    var where = '<div class="sub">also on ' + esc(t.sourceKind === 'timeoff' ? 'Time Off' : 'Payroll') + '</div>';
+    var rec = t.pastGroup ? null : derivedSource(t);
+    if (rec && t.sourceKind === 'timeoff') return statusSelect(rec) + where;
+    if (rec && t.sourceKind === 'discrepancies') return pipelineSelect(rec, PayrollCore.pipeline, 'discrepancies') + where;
+    if (rec && t.sourceKind === 'hourChanges') {
+      return '<span class="cov-status warn">Needs review</span>' +
+        (mayEdit() ? ' <button type="button" class="suite-btn tiny" data-payroll-review="' + esc(rec.id) +
+          '" data-review-week="' + esc(rec.weekEnding || '') + '">Mark reviewed</button>' : '') + where;
+    }
+    return '<span class="cov-status">' + esc(t.statusLabel || t.status) + '</span>' + where;
+  }
+
   function taskRow(t, now) {
     var u = TasksCore.urgencyOf(t, now);
     var p = t.badge ? profile(t.badge) : null;
@@ -3961,11 +3988,11 @@
                   : '<span class="sub">' + esc(t.location || '—') + '</span>') + '</td>' +
       '<td>' + esc(shortWhen(t.createdAt) || '—') + '<div class="sub">' + esc(t.source || '') + '</div></td>' +
       '<td>' + urgencyChip(t, now) + '</td>' +
-      /* A derived task is a view of a record that lives elsewhere, so its status
-         is shown, not offered: changing it belongs on the page that owns it. */
-      '<td>' + (t.derived
-        ? '<span class="cov-status">' + esc(t.statusLabel || t.status) + '</span>' +
-          '<div class="sub">on ' + esc(t.sourceKind === 'timeoff' ? 'Time Off' : 'Payroll') + '</div>'
+      /* A derived task is a view of a record that lives elsewhere. Its status
+         control here IS that record's: the same dropdown, writing to the same
+         record, as on the page that owns it. Completing it in either place is
+         one edit, so the two can never disagree. */
+      '<td>' + (t.derived ? derivedTaskStatus(t)
         : pipelineSelect(t, TasksCore.pipeline, 'tasks')) + '</td>' +
       '<td>' + (t.pastGroup
         ? '<button class="suite-btn" data-open-past-timeoff>Open on Time Off ›</button>'
@@ -7311,31 +7338,37 @@
   });
 
   /* ---------- modals ---------- */
-  function payrollReviewModal(key) {
-    var period = state.payroll.period || {};
+  /* The week is the change's own. From the Hours tab it is the week open there;
+     from the Tasks queue it is whichever week the change is on, which need not
+     be the one the Hours tab last showed. */
+  function payrollReviewModal(key, week) {
+    week = week || state.payroll.week;
+    var period = week === state.payroll.week ? (state.payroll.period || {}) : {};
     var existing = (period.reviews || {})[key] || {};
     document.body.insertAdjacentHTML('beforeend',
       '<div class="suite-modal-backdrop" id="suite-modal"><div class="suite-modal">' +
       '<div class="suite-modal-head"><h3 id="suite-modal-title">Review hour change</h3>' +
       '<button type="button" class="suite-btn" data-close aria-label="Close dialog">&times;</button></div>' +
-      '<form class="suite-form" data-payroll-review-form data-change-key="' + esc(key) + '">' +
+      '<form class="suite-form" data-payroll-review-form data-change-key="' + esc(key) + '" data-review-week="' + esc(week || '') + '">' +
       '<p class="perf-note full">Marking a change reviewed records who checked it and when. Add the decision or follow-up so another manager can audit it later.</p>' +
       field('Review note', 'note', 'textarea', existing.note || '') +
       '<div class="suite-modal-actions">' + (existing.at
-        ? '<button type="button" class="suite-btn danger" data-payroll-review-clear="' + esc(key) + '">Clear review</button>' : '') +
+        ? '<button type="button" class="suite-btn danger" data-payroll-review-clear="' + esc(key) + '" data-review-week="' + esc(week || '') + '">Clear review</button>' : '') +
       '<button type="button" class="suite-btn" data-close>Cancel</button>' +
       '<button class="suite-btn primary">' + (existing.at ? 'Update review' : 'Mark reviewed') + '</button></div>' +
       '</form></div></div>');
     activateDialog('[name="note"]');
   }
-  function savePayrollReview(key, reviewed, note) {
+  function savePayrollReview(key, reviewed, note, week) {
+    week = week || state.payroll.week;
     var actor = currentActor(true);
-    if (!actor || !state.payroll.week) return Promise.resolve(false);
+    if (!actor || !week) return Promise.resolve(false);
     state.shell.announcement = reviewed ? 'Saving payroll review.' : 'Clearing payroll review.';
-    return SuiteData.savePayrollReview(state.payroll.week, {
+    return SuiteData.savePayrollReview(week, {
       key: key, reviewed: reviewed, note: note || '', by: actor.name || actor.id || ''
-    }).then(function () { return SuiteData.loadPayrollPeriod(state.payroll.week); }).then(function (period) {
-      state.payroll.period = period;
+    }).then(function () { return SuiteData.loadPayrollPeriod(week); }).then(function (period) {
+      // The Hours tab only takes the period if it is the week it is showing.
+      if (week === state.payroll.week) state.payroll.period = period;
       // Reviewing is what finishes the task; un-reviewing brings it back.
       if (reviewed) {
         state.payroll.openChanges = (state.payroll.openChanges || []).filter(function (c) { return c.id !== key; });
@@ -7894,11 +7927,11 @@
     var payrollExport = e.target.closest('[data-payroll-export]');
     if (payrollExport) { exportPayrollRows(payrollExport.dataset.payrollExport); return; }
     var payrollReview = e.target.closest('[data-payroll-review]');
-    if (payrollReview) { payrollReviewModal(payrollReview.dataset.payrollReview); return; }
+    if (payrollReview) { payrollReviewModal(payrollReview.dataset.payrollReview, payrollReview.dataset.reviewWeek || ''); return; }
     var clearPayrollReview = e.target.closest('[data-payroll-review-clear]');
     if (clearPayrollReview) {
       if (confirm('Clear this review? The hour change will return to Needs review.')) {
-        savePayrollReview(clearPayrollReview.dataset.payrollReviewClear, false, '');
+        savePayrollReview(clearPayrollReview.dataset.payrollReviewClear, false, '', clearPayrollReview.dataset.reviewWeek || '');
       }
       return;
     }
@@ -8838,7 +8871,8 @@
     if (payrollReviewForm) {
       e.preventDefault();
       var reviewData = Object.fromEntries(new FormData(payrollReviewForm));
-      savePayrollReview(payrollReviewForm.dataset.changeKey, true, String(reviewData.note || '').trim());
+      savePayrollReview(payrollReviewForm.dataset.changeKey, true, String(reviewData.note || '').trim(),
+        payrollReviewForm.dataset.reviewWeek || '');
       return;
     }
     var configForm = e.target.closest('[data-app-config-form]');

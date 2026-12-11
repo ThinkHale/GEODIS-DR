@@ -256,9 +256,10 @@
         if (value === true) pairs.push([key, '1']);
         return;
       }
-      // Data defaults to Active, so an explicit all-status export must survive
-      // copying the link or reloading the page.
-      if (value && (value !== 'all' || (route.view === 'data' && key === 'status'))) pairs.push([key, value]);
+      // Data defaults to Active and Payroll's discrepancies to "still open", so
+      // an explicit all-status choice must survive copying the link or
+      // reloading the page.
+      if (value && (value !== 'all' || ((route.view === 'data' || route.view === 'payroll') && key === 'status'))) pairs.push([key, value]);
     });
     var search = encodePairs(pairs);
     return search ? '?' + search : '';

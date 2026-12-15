@@ -61,6 +61,30 @@ Everything else is `Active`. This is the assignment's status, not a
 recommendation: `endCrm` / `endBeeline` mean the work already ended somewhere
 and one system has not caught up.
 
+### On the roster, or archived
+
+The Associates list is who is working now: anybody on the CRM actives file,
+active in Beeline, or on the GEODIS spreadsheet's HC tabs, plus anybody whose
+assignment ended in the last 14 days (`SuiteData.ROSTER_WINDOW_DAYS`). Everybody
+else is **archived** (`profile.archived`, set by `archive()` in `suite-data.js`):
+
+- an end more than 14 days ago -- the recorded end date, or for somebody CRM still
+  lists, the day Beeline ended them (`beeEnd` on the snapshot; older snapshots
+  carry it only in the reason text, which is read as a fallback); unless they
+  are on the spreadsheet;
+- a former profile (a badge in neither CRM nor Beeline that only records point
+  at), whatever the spreadsheet says -- there a name match is an old badge of
+  somebody on the roster under a new one.
+
+Archived people are left out of every list and count, and their tasks,
+occurrences and time-off requests are hidden until a page's **Show archived**
+asks for them. Nothing is deleted: the profile still opens (Associates › quick
+filter › Archived), and a link to one of their records still lands on it. The
+Beeline vs CRM reconciliation is not filtered: somebody CRM still lists after
+Beeline ended them is what that page exists to get ended in CRM. This is a view
+of the snapshot, recomputed on every load, so it is a standing rule rather than
+a clean-up that the next morning's files would undo.
+
 ### Score
 
 `score` is the mean of whichever performance metrics exist for that badge

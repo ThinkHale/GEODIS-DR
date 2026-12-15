@@ -3800,6 +3800,9 @@ exports.syncReport = onRequest({ region: 'us-central1', memory: '1GiB', secrets:
         beeStart: Core.fmtDate(r.beeStart),
         endDate: Core.fmtDate(r.endDate),
         endReason: r.endReason || '',
+        // The day Beeline ended the assignment, if it has: what ages somebody CRM
+        // still lists off the roster (archive() in suite-data.js).
+        beeEnd: Core.fmtDate(r.beeEnd),
         dup: r.dup
       }))
     };

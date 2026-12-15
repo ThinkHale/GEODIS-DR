@@ -233,5 +233,49 @@ const legacy = SuiteData.buildProfiles(
     shiftKeysOf: SC2.rosterKeys });
 t('no re-import needed', legacy.get('L1').shift === '3rd' && legacy.get('L1').location === '1541');
 
+/* ---- the roster window ----
+   On the roster: anybody active in CRM, Beeline or on the GEODIS spreadsheet,
+   and anybody whose assignment ended in the last 14 days. Everybody else is
+   archived: kept, profile and records intact, but off the lists. */
+console.log('— the roster window (14 days) —');
+const W = SuiteData.buildProfiles([
+  { badge: 'W1', person: 'Active Amy', action: 'matched', market: 'Chicago' },
+  { badge: 'W2', person: 'Recent Ray', action: 'endBeeline', market: 'Chicago', endDate: '12/5/2026' },
+  { badge: 'W3', person: 'Stale Stu', action: 'endBeeline', market: 'Chicago', endDate: '11/20/2026' },
+  // CRM still lists them; Beeline ended them -- the date only in the reason, as older snapshots have it.
+  { badge: 'W4', person: 'Crm Carl', action: 'endCrm', market: 'Chicago',
+    reason: 'Beeline shows this assignment as Expired (ended 10/1/2026). Recommend ending it in CRM.' },
+  { badge: 'W5', person: 'Crm Cora', action: 'endCrm', market: 'Chicago', beeEnd: '12/10/2026', reason: '' },
+  // Ended long ago, but still on the spreadsheet: the spreadsheet keeps them on.
+  { badge: 'W6', person: 'Sheet Sam', action: 'endCrm', market: 'Chicago', beeEnd: '9/1/2026', reason: '' },
+  // The page hands endDate over as a Date.
+  { badge: 'W7', person: 'Date Dee', action: 'endBeeline', market: 'Chicago', endDate: new Date('11/1/2026') },
+  // Beeline ended with no date at all: cannot be aged, so not archived.
+  { badge: 'W8', person: 'Nodate Ned', action: 'endCrm', market: 'Chicago', reason: 'Beeline shows this assignment as Cancelled.' }
+], {
+  today: '2026-12-14',
+  attendance: [{ badge: 'W9', name: 'Gone Gail', date: '2026-06-01', type: 'Absent', points: 1 }],
+  shifts: [{ id: 'sw6', name: 'Sam, Sheet', nameKey: 'sheet sam', shift: '1st', building: '1500', source: 'PLX workbook' }],
+  shiftKeysOf: n => [String(n).toLowerCase().split(/,\s*/).reverse().join(' ')]
+});
+const arch = b => W.get(b).archived;
+t('active is on the roster', !arch('W1'));
+t('ended 9 days ago is on the roster', !arch('W2') && W.get('W2').status === 'Ended');
+t('ended 24 days ago is archived', arch('W3'));
+t('and it says why', /ended 11\/20\/2026, more than 14 days ago/.test(W.get('W3').archivedReason));
+t('CRM still listing somebody Beeline ended in October: archived', arch('W4'));
+t('Beeline ended 4 days ago: on the roster', !arch('W5'));
+t('on the spreadsheet keeps them on', !arch('W6') && W.get('W6').shift === '1st');
+t('an endDate handed over as a Date is aged too', arch('W7'));
+t('an end with no date is not archived', !arch('W8'));
+t('in neither CRM nor Beeline: archived', W.get('W9').former && arch('W9'));
+const W2 = SuiteData.buildProfiles([], { today: '2026-12-14',
+  attendance: [{ badge: '231116', name: 'Gomez, Oswaldo', date: '2026-11-01', type: 'Absent', points: 1 }],
+  shifts: [{ id: 'g', name: 'Gomez, Oswaldo', nameKey: 'oswaldo gomez', shift: '1st', building: '1517', source: 'PLX workbook' }],
+  shiftKeysOf: n => [String(n).toLowerCase().split(/,\s*/).reverse().join(' ')] });
+t('an old badge the spreadsheet matches by name is still archived', W2.get('231116').archived === true);
+t('archived keeps their records', W.get('W9').attendance.length === 1);
+t('the window is exported', SuiteData.ROSTER_WINDOW_DAYS === 14);
+
 console.log('\n'+pass+' passed, '+fail+' failed');
 process.exit(fail?1:0);

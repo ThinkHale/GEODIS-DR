@@ -140,13 +140,15 @@
     notes: {},              // shared badge -> note, published with the roster
     updatedAt: null,
     profiles: new Map(),
-    tasks: { kind: 'all', showDone: false, status: 'all', urgency: 'all', source: 'all' },
+    /* showArchived: the work of people archived off the roster (see archive() in
+       suite-data.js) is hidden on Tasks, Attendance and Time Off until asked for. */
+    tasks: { kind: 'all', showDone: false, status: 'all', urgency: 'all', source: 'all', showArchived: false },
     attendanceFilters: { view: 'occurrences', type: 'all', location: 'all', points: 'all',
-      excused: 'all', unmatched: false, from: '', to: '' },
+      excused: 'all', unmatched: false, from: '', to: '', showArchived: false },
     /* Most of what the shared tracker imports is its processed tab, so completed
        requests are the bulk of the collection and none of them are work. Hidden
        until asked for. */
-    timeoff: { showCompleted: false, status: 'all', type: 'all', window: 'all', needsAction: false },
+    timeoff: { showCompleted: false, status: 'all', type: 'all', window: 'all', needsAction: false, showArchived: false },
     stores: { attendance: [], timeOff: [], requisitions: [], reqCandidates: [], performance: [], shifts: [], discrepancies: [], tasks: [], contacts: [],
       associatePto: [], locations: [], appConfig: [], timeclockLinks: [] },
     reqSources: [],          // export files loaded this session, merged before saving
@@ -224,7 +226,7 @@
     if (state.view === 'associates') {
       state.statusFilter = routeChoice(params, 'status', ['all', 'Active', 'Ended'], 'all');
       state.associateQuick = routeChoice(params, 'quick', ['all', 'exceptions', 'points', 'missing-eid',
-        'missing-shift', 'former'], 'all');
+        'missing-shift', 'former', 'archived'], 'all');
       state.associatesTab = params.get('tab') === 'connections' ||
         (params.get('view') === 'settings' && params.get('tab') === 'connections') ? 'connections' : 'roster';
       // An old Data-page link carried the export's assignment status.
@@ -613,13 +615,29 @@
     if (markets().indexOf(state.market) === -1) state.market = 'all';
   }
   function profile(badge) { return state.profiles.get(SuiteData.normBadge(badge)) || null; }
+  /* Off the roster: ended more than SuiteData.ROSTER_WINDOW_DAYS ago, or in
+     neither CRM nor Beeline (archive() in suite-data.js). Their profile still
+     opens; they and their records are left out of lists and counts until a
+     page's "Show archived" asks for them. */
+  function current(p) { return !p.archived; }
+  function archivedRecord(rec) {
+    var p = rec && rec.badge ? profile(rec.badge) : null;
+    return !!(p && p.archived);
+  }
+  // The "Show archived" checkbox, offered only where there is something to show.
+  function archivedToggle(id, on, count, noun) {
+    if (!count && !on) return '';
+    return '<label class="cov-ctl" title="People off the roster: ended more than ' + SuiteData.ROSTER_WINDOW_DAYS +
+      ' days ago, or in neither CRM nor Beeline."><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') +
+      '> <span>Show archived (' + count + ' ' + noun + (count === 1 ? '' : 's') + ')</span></label>';
+  }
   /* Every market the tool holds data for, not only the ones with associates on the
      roster. A Beeline request derives its market from the work-location number, so
      a market can have open requests and nobody placed yet -- and that is exactly
      the market somebody wants to filter to. */
   function markets() {
     var set = new Set();
-    allProfiles().forEach(function (p) { if (p.market) set.add(p.market); });
+    allProfiles().forEach(function (p) { if (p.market && current(p)) set.add(p.market); });
     (state.stores.requisitions || []).forEach(function (r) { if (r.market) set.add(r.market); });
     return Array.from(set).sort();
   }
@@ -650,10 +668,11 @@
     var m = recordMarket(rec);
     return !m || m === state.market;
   }
-  function profilesInMarket() { return allProfiles().filter(inMarket); }
+  function profilesInMarket() { return allProfiles().filter(function (p) { return current(p) && inMarket(p); }); }
   // Records keyed by badge: a row whose badge is not on the roster has no market
   // of its own. Attendance surfaces those separately in its orphan banner.
   function byBadgeInMarket(rows) {
+    rows = rows.filter(function (r) { return !archivedRecord(r); });
     if (state.market === 'all') return rows;
     return rows.filter(function (r) { return inMarket(profile(r.badge)); });
   }
@@ -701,6 +720,7 @@
     var q = state.query.trim().toLowerCase();
     return allProfiles().filter(function (p) {
       if (!inMarket(p)) return false;
+      if ((state.associateQuick === 'archived') !== !!p.archived) return false;
       if (state.statusFilter !== 'all' && p.status !== state.statusFilter) return false;
       if (state.associateQuick === 'exceptions' && (!p.action || p.action === 'matched')) return false;
       if (state.associateQuick === 'points' && Number(p.points) < 5) return false;
@@ -969,7 +989,8 @@
       }).join('') + '</select>' +
       '<label class="visually-hidden" for="associate-quick">Quick filter</label><select class="suite-select" id="associate-quick">' +
       [['all', 'All associates'], ['exceptions', 'Out of sync (Beeline vs CRM)'], ['points', '5+ attendance points'],
-        ['missing-eid', 'Missing EID'], ['missing-shift', 'Missing shift'], ['former', 'Former associates']].map(function (option) {
+        ['missing-eid', 'Missing EID'], ['missing-shift', 'Missing shift'],
+        ['former', 'Ended in the last ' + SuiteData.ROSTER_WINDOW_DAYS + ' days'], ['archived', 'Archived (off the roster)']].map(function (option) {
           return '<option value="' + option[0] + '"' + (state.associateQuick === option[0] ? ' selected' : '') + '>' + option[1] + '</option>';
         }).join('') + '</select></div>';
   }
@@ -1153,11 +1174,12 @@
      them at all, and anything still attached to them is history somebody chose
      to keep. */
   function statusChip(p) {
+    var archived = p.archived ? '<span class="status closed" title="' + esc(p.archivedReason) + '">Archived</span>' : '';
     if (p.former) {
       return '<span class="status closed" title="No longer in the CRM / Beeline reconciliation. ' +
-        'Their records are kept and can still be added to.">Former</span>';
+        'Their records are kept and can still be added to.">Former</span>' + archived;
     }
-    return '<span class="status ' + (p.status === 'Ended' ? 'closed' : '') + '">' + esc(p.status) + '</span>';
+    return '<span class="status ' + (p.status === 'Ended' ? 'closed' : '') + '">' + esc(p.status) + '</span>' + archived;
   }
   // Reconciliation state shown inline on a profile, so paperwork drift is
   // visible wherever the person is, not only in the reconciliation tab.
@@ -2941,8 +2963,10 @@
 
   /* ---------- attendance ---------- */
   function attendanceBaseRows() {
+    var showArchived = state.attendanceFilters.showArchived;
     return (state.stores.attendance || []).filter(function (row) {
       var person = profile(row.badge);
+      if (!showArchived && person && person.archived) return false;
       return state.market === 'all' ? true : inMarket(person);
     });
   }
@@ -2999,6 +3023,10 @@
       esc(filters.to) + '"></label>' +
       '<label class="cov-ctl"><input type="checkbox" id="attendance-unmatched"' + (filters.unmatched ? ' checked' : '') +
       '> <span>Unmatched only</span></label>' +
+      archivedToggle('attendance-archived', filters.showArchived, (state.stores.attendance || []).filter(function (row) {
+        var person = profile(row.badge);
+        return person && person.archived && (state.market === 'all' || inMarket(person));
+      }).length, 'occurrence') +
       (active ? '<button type="button" class="suite-btn" data-attendance-clear>Clear ' + active + ' filter' +
         (active === 1 ? '' : 's') + '</button>' : '') +
       '<button type="button" class="suite-btn" data-attendance-export>Export filtered</button></div>';
@@ -3402,6 +3430,7 @@
          request nobody had actioned, and left the task derived from it visible
          in the queue with no page to open. */
       if (!recordInMarket(t)) return false;
+      if (!state.timeoff.showArchived && p && p.archived && t.id !== state.highlightId) return false;
       if (!q) return true;
       return searchText(p, (p ? '' : t.name || '') + ' ' + t.badge + ' ' + t.type + ' ' +
         t.status + ' ' + (t.source || '')).toLowerCase().indexOf(q) !== -1;
@@ -3481,6 +3510,9 @@
       '> <span>Needs action only</span></label>' +
       '<label class="cov-ctl"><input type="checkbox" id="timeoff-completed"' + (showCompleted ? ' checked' : '') +
       '> <span>Show completed' + (completed ? ' (' + completed + ')' : '') + '</span></label>' +
+      archivedToggle('timeoff-archived', timeoffFilters.showArchived, state.stores.timeOff.filter(function (t) {
+        return recordInMarket(t) && archivedRecord(t);
+      }).length, 'request') +
       ((timeoffFilters.status !== 'all' || timeoffFilters.type !== 'all' || timeoffFilters.window !== 'all' ||
         timeoffFilters.needsAction || state.query) ? '<button type="button" class="suite-btn" data-timeoff-clear>Clear filters</button>' : '') + '</div>' +
       (rows.length ? '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
@@ -3808,15 +3840,22 @@
      over the whole time-off and discrepancy collections to draw one screen, and
      it is all derived from data that cannot change between them. The cache is
      dropped at the top of render(), so nothing can go stale across a write. */
-  var taskCache = null;
+  var taskCache = null, archivedTaskCount = 0;
   function invalidateTasks() { taskCache = null; }
   function allTasks() {
     if (taskCache) return taskCache;
-    taskCache = groupPastRequests(storedTasks().concat(derivedTasks()).filter(function (t) {
+    var inScope = storedTasks().concat(derivedTasks()).filter(function (t) {
       // The same rule the owning panels use, so a task and the record it was
       // derived from can never disagree about whether they are in this market.
       return recordInMarket(t);
-    }));
+    });
+    /* A task about somebody archived off the roster is hidden, not closed, until
+       "Show archived" asks for it -- or until it is the one being opened. */
+    var archived = inScope.filter(archivedRecord);
+    archivedTaskCount = archived.filter(TasksCore.isOpen).length;
+    var show = state.tasks.showArchived ||
+      (state.highlightId && archived.some(function (t) { return t.id === state.highlightId; }));
+    taskCache = groupPastRequests(show ? inScope : inScope.filter(function (t) { return !archivedRecord(t); }));
     return taskCache;
   }
   /* Past requests, shown once. One is left as itself, so Open lands on it; two
@@ -3941,6 +3980,7 @@
       taskCounts(every, tests, 'source', taskSourceOf)) +
       '<label class="cov-ctl"><input type="checkbox" id="task-done"' + (f.showDone ? ' checked' : '') +
       '> <span>Show completed' + (completed ? ' (' + completed + ')' : '') + '</span></label>' +
+      archivedToggle('task-archived', f.showArchived, archivedTaskCount, 'open task') +
       (active ? '<button class="suite-btn" data-task-clear="1">Clear ' + active + ' filter' +
         (active === 1 ? '' : 's') + '</button>' : '') +
       '</div>';
@@ -8804,6 +8844,9 @@
     if (e.target.id === 'task-urgency') { state.tasks.urgency = e.target.value; render(); }
     if (e.target.id === 'task-source') { state.tasks.source = e.target.value; render(); }
     if (e.target.id === 'task-done') { state.tasks.showDone = e.target.checked; render(); }
+    if (e.target.id === 'task-archived') { state.tasks.showArchived = e.target.checked; render(); }
+    if (e.target.id === 'timeoff-archived') { state.timeoff.showArchived = e.target.checked; render(); }
+    if (e.target.id === 'attendance-archived') { state.attendanceFilters.showArchived = e.target.checked; render(); }
     if (e.target.id === 'timeoff-status') { state.timeoff.status = e.target.value; render(); return; }
     if (e.target.id === 'timeoff-type') { state.timeoff.type = e.target.value; render(); return; }
     if (e.target.id === 'timeoff-window') { state.timeoff.window = e.target.value; render(); return; }

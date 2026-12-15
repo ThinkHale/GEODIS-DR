@@ -214,6 +214,9 @@
       beeStart: null,
       endDate: null,
       endReason: '',
+      beeEnd: null,
+      // Off the roster but kept (see archive()).
+      archived: false, archivedReason: '',
       // Joined below.
       attendance: [], points: 0, standing: '', standingCls: '',
       excusedByPto: 0, expiredOccurrences: 0,
@@ -265,6 +268,8 @@
       p.beeStart = r.beeStart || null;
       p.endDate = r.endDate || null;
       p.endReason = r.endReason || '';
+      // The day Beeline ended the assignment, when it did (snapshot field; see archive()).
+      p.beeEnd = r.beeEnd || null;
       /* Off the CRM assignment row. Kept raw and unjudged here -- whether it is a
          dialable number is decided below, by the one function that decides that
          for every source. */
@@ -521,9 +526,75 @@
       }
       p.attendance.sort(function (a, b) { return String(b.date || '').localeCompare(String(a.date || '')); });
       p.timeOff.sort(function (a, b) { return String(b.start || '').localeCompare(String(a.start || '')); });
+      archive(p, todayOf(stores));
     });
 
     return byBadge;
+  }
+
+  /* ---------- the roster window ----------
+     The roster is who is working now, by any of the three sources: on the CRM
+     actives file, active in Beeline, or on the GEODIS spreadsheet's HC tabs.
+     Somebody whose assignment ended stays on it for ROSTER_WINDOW_DAYS after
+     the end, then is ARCHIVED: off the Associates list, the counts and the task
+     queue, but kept -- the profile still opens, and every record against it is
+     still stored and can be shown again.
+
+     Archiving is a view of the snapshot, not a change to it. The Beeline vs CRM
+     reconciliation keeps every row, because a person CRM still lists as active
+     after Beeline ended them is exactly what that page exists to get ended in
+     CRM. (Cody, 2026-12-14.)
+
+     The end is the recorded one when there is one (the CRM ends report, or the
+     first day missing from the CRM actives file); otherwise, for somebody CRM
+     still lists, the day Beeline ended the assignment. An end with no date
+     cannot be aged, so it is not archived. Being on the spreadsheet keeps
+     anybody on, whatever the other two say. */
+  var ROSTER_WINDOW_DAYS = 14;
+  function todayOf(stores) { return dayNumber(stores.today || chicagoToday()); }
+  /* "11/13/2026" (how the snapshot writes dates), "2026-11-13", or a Date: the
+     page turns the snapshot's endDate into one. Its UTC parts are the right day
+     both for a date parsed at local midnight in a US zone and for one built at
+     UTC midnight, which is how the two routes into the page make them. */
+  function anyDayNumber(s) {
+    if (s instanceof Date) {
+      return isNaN(s.getTime()) ? null : Math.round(Date.UTC(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate()) / 86400000);
+    }
+    s = String(s || '').trim();
+    var m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (m) return Math.round(Date.UTC(Number(m[3]), Number(m[1]) - 1, Number(m[2])) / 86400000);
+    return dayNumber(s);
+  }
+  function endedOn(p) {
+    if (p.endDate) return p.endDate;
+    if (p.beeEnd) return p.beeEnd;
+    /* Snapshots written before beeEnd was carried say it only in the reason:
+       "Beeline shows this assignment as Expired (ended 4/19/2026)." */
+    var m = String(p.actionReason || '').match(/\(ended (\d{1,2}\/\d{1,2}\/\d{4})\)/);
+    return m ? m[1] : '';
+  }
+  function onSpreadsheet(p) { return !!p.shift && /workbook/i.test(p.shiftSource || ''); }
+  function archive(p, today) {
+    p.archived = false;
+    p.archivedReason = '';
+    /* In neither CRM nor Beeline, the spreadsheet does not keep them: the
+       spreadsheet carries no badge, so a match there is by name, and in the
+       2026-12-14 data every such match was an OLD badge of somebody already on
+       the roster under a new one (Oswaldo Gomez, 231116 then 259881). */
+    if (p.former) {
+      p.archived = true;
+      p.archivedReason = 'Not in CRM or Beeline. Their records are kept and can be shown again.';
+      return;
+    }
+    if (onSpreadsheet(p)) return;
+    if (p.status !== 'Ended' || today == null) return;
+    var day = anyDayNumber(endedOn(p));
+    if (day == null || today - day <= ROSTER_WINDOW_DAYS) return;
+    var d = new Date(day * 86400000);
+    p.archived = true;
+    p.archivedReason = 'Assignment ended ' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '/' + d.getUTCFullYear() +
+      ', more than ' + ROSTER_WINDOW_DAYS +
+      ' days ago, and they are not on the GEODIS spreadsheet. Their records are kept and can be shown again.';
   }
 
   // Drop each record onto its badge's profile. Rows whose badge is not on the
@@ -1005,6 +1076,7 @@
     initialsOf: initialsOf,
     statusOf: statusOf,
     buildProfiles: buildProfiles,
+    ROSTER_WINDOW_DAYS: ROSTER_WINDOW_DAYS,
     unmatched: unmatched,
     bandFor: bandFor,
     bandsFor: bandsFor,

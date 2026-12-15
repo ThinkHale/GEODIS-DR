@@ -145,6 +145,9 @@ const search = async v => {
   t('a left-early report is shown as attendance, not time off',
     !!report && /Attendance, not time off/.test(report.textContent));
   t('and it does not excuse the points', /Points still apply/.test(report.textContent));
+  // Greta is in no snapshot record, so she is archived and shown only when asked.
+  const archivedBox = $('#timeoff-archived');
+  if (archivedBox) { archivedBox.checked = true; archivedBox.dispatchEvent(new w.Event('change', { bubbles: true })); }
   const gone = rowWith('Greta');
   t('a former associate still opens a profile', !!gone && !!gone.querySelector('[data-profile="b9"]') &&
     !/Not matched to a profile/.test(gone.textContent));

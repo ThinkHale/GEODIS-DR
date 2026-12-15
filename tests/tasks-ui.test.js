@@ -188,6 +188,12 @@ const upload = (kind, aoa, name) => {
   t('a request already on the PTO spreadsheet is not a task',
     txt().indexOf('Tess Sheet') === -1 && txt().indexOf('Val Workbook') === -1);
   click($('[data-nav="timeoff"]'));
+  /* Tess, Olmes, Gil and Hal are in no snapshot record, so they are archived off
+     the roster (archive() in suite-data.js): kept, but shown only when asked. */
+  const check = id => { const box = $('#' + id); if (!box) return false; box.checked = true;
+    box.dispatchEvent(new w.Event('change', { bubbles: true })); return true; };
+  t('an archived associate\'s request is hidden until asked for', d.body.textContent.indexOf('Tess Sheet') === -1);
+  t('and the page offers to show it', check('timeoff-archived'));
   t('but Time Off still lists it', d.body.textContent.indexOf('Tess Sheet') !== -1);
   const completedToggle = $('#timeoff-completed');
   completedToggle.checked = true;
@@ -207,6 +213,8 @@ const upload = (kind, aoa, name) => {
   click($('[data-nav="tasks"]'));
 
   console.log('— requests whose dates have passed —');
+  t('archived people\'s tasks are hidden until asked for', txt().indexOf('Close out 2 time-off requests') === -1);
+  t('and Tasks offers to show them', check('task-archived'));
   const rowsWith = s => $$('tbody tr').filter(r => r.textContent.indexOf(s) !== -1);
   const pastRow = rowsWith('Close out 2 time-off requests')[0];
   t('they are one line, not one each', rowsWith('Close out 2 time-off requests').length === 1 &&

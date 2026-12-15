@@ -45,7 +45,7 @@
     { key: 'other',     label: 'Other',            panel: 'tasks',      hours: 48 }
   ];
   var DEFAULT_KIND = 'note';
-  var EXCEPTION_TYPES = ['Absent', 'Late', 'Left early'];
+  var EXCEPTION_TYPES = ['Absent', 'Late', 'Left early', 'Other'];
   var ISSUE_TYPES = ['Not paid', 'Shorted hours', 'PTO not issued', 'Other'];
   var KIND_BY_KEY = {};
   KINDS.forEach(function (k) { KIND_BY_KEY[k.key] = k; });

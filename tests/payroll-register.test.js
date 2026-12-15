@@ -309,7 +309,7 @@ console.log('— through the endpoint —');
   const code = [
     cut('const RAW_PATH = {', 'const NOTES_ORIGIN'),
     cut('/* Power Automate represents a binary action output', '/* ---------- shared, badge-keyed stores'),
-    cut('async function readRawFile(', '/* ---------- shared, badge-keyed stores'),
+    cut('async function readEndedLedger(', '/* ---------- shared, badge-keyed stores'),
     cut('async function readJsonFile(', 'async function handleCollection('),
     cut('function dateKeyOf', '/* GET  ?schedule=1'),
     cut('/* ---------- the open-changes list ----------', '/* Midnight in Chicago on a given day'),
@@ -333,9 +333,9 @@ console.log('— through the endpoint —');
   const quiet = Object.assign({}, console, { warn() {}, log() {} });
   const built = new Function('bucket', 'NOTES_ORIGIN', 'SYNC_KEY', 'XLSX', 'Core', 'Payroll', 'MarketAccess', 'Buffer',
     'console', 'requireUser',
-    code + '\nreturn { handlePayrollRegister, REGISTER_DIR, SUMMARY_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH };')(
+    code + '\nreturn { handlePayrollRegister, REGISTER_DIR, SUMMARY_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH, ENDED_LEDGER_PATH };')(
     bucket, 'https://geodis.ebtools.pro', { value: () => KEY }, XLSX, Core, P, MarketAccess, Buffer, quiet, auth.requireUser);
-  const { handlePayrollRegister, REGISTER_DIR, SUMMARY_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH } = built;
+  const { handlePayrollRegister, REGISTER_DIR, SUMMARY_DIR, PAYROLL_DIR, RAW_PATH, SNAPSHOT_PATH, ENDED_LEDGER_PATH } = built;
   const mkRes = () => { const r = { code: null, body: null, set() { return r; }, status(c) { r.code = c; return r; },
     json(b) { r.body = b; return r; }, send(b) { r.body = b; return r; } }; return r; };
   const post = async (text, name, key) => {
@@ -499,6 +499,32 @@ console.log('— through the endpoint —');
   r = await owedPost({ id: avaId, resolved: true });
   r = await owedPost({ id: avaId, resolved: false });
   t('un-resolving puts it back on the queue', owedOf('215001').status === 'open' && !owedOf('215001').closedAt);
+
+  console.log('— somebody who has left the CRM actives —');
+  /* Dan was paid and billed the same, then dropped off the actives file before
+     the ends report caught up. His employee number is only in the ended ledger. */
+  const crmBefore = files[RAW_PATH.crm];
+  const noDan = XLSX.read(crmBefore, { type: 'buffer' });
+  const crmRows = XLSX.utils.sheet_to_json(noDan.Sheets[noDan.SheetNames[0]], { header: 1 });
+  const danRow = crmRows.filter(x => x.map(String).includes('215004'))[0];
+  t('(Dan is on the actives file to begin with)', !!danRow);
+  const cut1 = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(cut1, XLSX.utils.aoa_to_sheet(crmRows.filter(x => x !== danRow)), 'Sheet1');
+  files[RAW_PATH.crm] = XLSX.write(cut1, { type: 'buffer', bookType: 'xlsx' });
+  const danLine = async () => (await get({ week: '2026-12-06' })).body.lines.filter(l => l.badge === '215004')[0];
+  const danEid = crmRows[0].map(String).indexOf('Employee Number');
+  files[ENDED_LEDGER_PATH] = JSON.stringify({ people: [{ badge: '215004', emp: String(danRow[danEid]), name: 'Dan', endDate: '2026-12-14' }] });
+  let dan = await danLine();
+  t('he still matches, by the employee number the ledger kept', dan && dan.kind === 'match' && dan.via === 'eid');
+  files[ENDED_LEDGER_PATH] = '{not json';
+  t('a ledger that cannot be read does not stop the comparison', (await get({ week: '2026-12-06' })).code === 200);
+  delete files[ENDED_LEDGER_PATH];
+
+  // Filed as owed by badge, then placed by employee number: cleared for the right reason.
+  const byBadge = P.updateOwed({}, '2026-12-06', { lines: [{ kind: 'notPaid', eid: '', badge: 'B1', name: 'A B', paid: 0, beeline: 40, diff: 40 }] }, '2026-12-15T13:00:00Z').doc;
+  const placed = P.updateOwed(byBadge, '2026-12-06', { lines: [{ kind: 'match', eid: 'E1', badge: 'B1', name: 'A B', paid: 40, beeline: 40, diff: 0 }] }, '2026-12-16T13:00:00Z').doc;
+  t('an item filed by badge clears as paid once the number is known', placed.items.length === 1 &&
+    placed.items[0].status === 'cleared' && /40 h paid, 40 h in Beeline/.test(placed.items[0].note));
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

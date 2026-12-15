@@ -1108,7 +1108,13 @@
     var index = new Map();
     items.forEach(function (it, i) { index.set(it.id, i); });
     var lineOf = new Map();
-    (result.lines || []).forEach(function (l) { lineOf.set(owedId(week, l), l); });
+    /* An item found before its employee number was known is filed by badge, and
+       the same person's line is filed by number once it is, so a line answers
+       to both. */
+    (result.lines || []).forEach(function (l) {
+      lineOf.set(owedId(week, l), l);
+      if (l.eid && l.badge) lineOf.set(owedId(week, { badge: l.badge }), l);
+    });
     var seen = new Set(), added = [], reopened = [], cleared = [];
     (result.lines || []).forEach(function (l) {
       if (!OWED_KINDS[l.kind]) return;

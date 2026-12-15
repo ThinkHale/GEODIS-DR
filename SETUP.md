@@ -556,7 +556,9 @@ it with the latest Beeline 30-day timesheet pull for the same week.
 ### What is read
 
 - **PYM-EMPLOYEE** is the EID. It reaches a badge through the CRM: the actives
-  file and the ends report, so a person who has ended still matches.
+  file, the ends report, and then the list of who has dropped off the actives
+  file, so a person who has ended still matches even when the ends report is
+  behind.
 - **PYW-HOURS-4** is the hours, summed per person, since one person can have
   more than one check.
 - **PYM-CHECK-DATE** is a Friday. The week paid is the one ending the Sunday

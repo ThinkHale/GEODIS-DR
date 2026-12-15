@@ -204,7 +204,7 @@ console.log('— through the endpoint, day by day —');
   const code = [
     cut('const RAW_PATH = {', 'const NOTES_ORIGIN'),
     cut('/* Power Automate represents a binary action output', '/* ---------- shared, badge-keyed stores'),
-    cut('async function readRawFile(', '/* ---------- shared, badge-keyed stores'),
+    cut('async function readEndedLedger(', '/* ---------- shared, badge-keyed stores'),
     cut('async function readJsonFile(', 'async function handleCollection('),
     cut('function dateKeyOf', '/* GET  ?schedule=1'),
     cut('/* ---------- hours submitted to Beeline ----------', '/* ---------- the live PLX workbook'),

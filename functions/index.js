@@ -2164,22 +2164,33 @@ async function handleTimesheets(req, res) {
    registers and the week's latest Beeline pull, so hours that go into Beeline
    after payroll closed show up the next morning without anything re-posting the
    register. A person reaches a badge through CRM's Employee Number: the actives
-   report, and the ends report for somebody whose assignment has since ended. */
+   report, the ends report for somebody whose assignment has since ended, and
+   the ledger of who has dropped off the actives file for somebody on neither.
+   The ends report can be days behind the actives: on 2026-12-15 five people who
+   had left the 12/14 actives file, with the ends report last in on 12/11, had no
+   employee number and were reported as owed hours the registers had paid. */
 async function crmPeopleByEid() {
   const byEid = new Map(), eidOfBadge = new Map();
+  // The first source to name a badge or an employee number is the one believed.
+  const add = p => {
+    if (!p || !p.emp || !p.badge) return;
+    if (!eidOfBadge.has(p.badge)) eidOfBadge.set(p.badge, p.emp);
+    if (!byEid.has(p.emp)) byEid.set(p.emp, { badge: p.badge, name: p.name });
+  };
   for (const type of ['crm', 'ends']) {
     let buf = null;
     try { buf = await readRawFile(type); } catch (err) { buf = null; }
     if (!buf) continue;
     try {
-      Core.listPeople(parseToState(buf, 'crm')).forEach(p => {
-        if (!p.emp || !p.badge) return;
-        if (!eidOfBadge.has(p.badge)) eidOfBadge.set(p.badge, p.emp);
-        if (!byEid.has(p.emp)) byEid.set(p.emp, { badge: p.badge, name: p.name });
-      });
+      Core.listPeople(parseToState(buf, 'crm')).forEach(add);
     } catch (err) {
       console.warn('The CRM ' + type + ' report could not be read for the payroll register: ' + (err && err.message || err));
     }
+  }
+  try {
+    (await readEndedLedger()).people.forEach(add);
+  } catch (err) {
+    console.warn('The ended ledger could not be read for the payroll register: ' + (err && err.message || err));
   }
   return { byEid, eidOfBadge };
 }

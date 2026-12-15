@@ -142,8 +142,8 @@ w.fetch = (url, opt) => {
     performance: 'performance', shifts: 'shifts', discrepancies: 'discrepancies', tasks: 'tasks' };
   return Promise.resolve({ ok: true, json: () => Promise.resolve({ [map[k]]: stores[map[k]] }) });
 };
-['auth-core.js', 'tests/suite-auth-stub.js', 'suite-data.js', 'schedule-core.js', 'shift-key.js', 'pipeline-core.js', 'timeoff-core.js', 'payroll-core.js', 'tasks-core.js', 'contacts-core.js', 'reqs-core.js', 'pto-tracker-core.js', 'suite.js']
-  .forEach(f => w.eval(fs.readFileSync(R + f, 'utf8')));
+const FILES = ['auth-core.js', 'tests/suite-auth-stub.js', 'suite-data.js', 'schedule-core.js', 'shift-key.js', 'pipeline-core.js', 'timeoff-core.js', 'payroll-core.js', 'tasks-core.js', 'contacts-core.js', 'reqs-core.js', 'pto-tracker-core.js', 'suite.js'];
+FILES.forEach(f => w.eval(fs.readFileSync(R + f, 'utf8')));
 const d = w.document, $ = s => d.querySelector(s), $$ = s => Array.from(d.querySelectorAll(s));
 const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
 const settle = ms => new Promise(r => setTimeout(r, ms));
@@ -386,6 +386,33 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('it is resolved on the server, with the note', !!opost && opost.body.id === '2026-12-06|e:9000003' &&
     opost.body.resolved === true && opost.body.note === 'MCR 12/19, 8 h');
   t('and it leaves the queue', !owRow());
+
+  /* 2026-12-15: the weeks were asked for only when the tab was clicked, so a
+     refresh or the link in the notice email said no hours had ever arrived. */
+  console.log('— Beeline hours opened by its link, not a click —');
+  const direct = async answer => {
+    const w2 = new JSDOM('<!doctype html><html><body class="suite-active"><div id="suite-root"></div><header>h</header>' +
+      '<main id="recon-main"><div id="tbody">R</div></main></body></html>',
+      { runScripts: 'outside-only', url: 'https://geodis.ebtools.pro/?view=payroll&tab=hours' }).window;
+    w2.alert = w2.scrollTo = () => {}; w2.confirm = () => true; w2.XLSX = w.XLSX;
+    let asked = 0;
+    w2.fetch = (url, opt) => {
+      if (/payroll=1$/.test(String(url))) { asked++; return answer(url, opt); }
+      return w.fetch(url, opt);
+    };
+    FILES.forEach(f => w2.eval(fs.readFileSync(R + f, 'utf8')));
+    await settle(150);
+    const out = { text: w2.document.body.textContent, week: (w2.document.querySelector('#payroll-week') || {}).value, asked: asked };
+    w2.close();
+    return out;
+  };
+  const linked = await direct(w.fetch);
+  t('the newest week opens on its own', linked.week === '2026-08-30' && /Hours on file/.test(linked.text));
+  t('and nothing says no hours have arrived', !/No Beeline hours have arrived/.test(linked.text));
+  t('the weeks are asked for once', linked.asked === 1);
+  const none = await direct(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ periods: [] }) }));
+  t('with no weeks stored it says so, and does not keep asking',
+    /No Beeline hours have arrived/.test(none.text) && none.asked === 1);
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

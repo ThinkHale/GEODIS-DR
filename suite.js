@@ -162,6 +162,9 @@
     reqWhen: 'all',          // start-date window
     connectFor: '', connectQuery: '', connectKind: 'timeoff',
     payroll: { periods: [], week: '', period: null, tab: initialPayrollTab, loading: false,
+      // The weeks are asked for when Beeline hours is first drawn, however it
+      // was reached; this stops a render loop from asking twice.
+      periodsRequested: false,
       // Paid vs Beeline: the weekly payroll registers. paidRequested stops a
       // render loop from asking twice; null weeks means not asked yet.
       paidWeeks: null, paidWeek: '', paid: null, paidLoading: false, paidKind: 'issues', paidRequested: false,
@@ -1815,8 +1818,11 @@
   // Pull back this week's plan and today's checks, so a profile can show a
   // schedule and a presence history without re-uploading anything.
   function loadPayrollIndex() {
+    state.payroll.periodsRequested = true;
+    state.payroll.loading = true;
     return SuiteData.loadPayrollPeriods().then(function (periods) {
       state.payroll.periods = periods;
+      state.payroll.loading = false;
       render();
       if (periods.length) return openPayrollWeek(periods[periods.length - 1]);
     }).catch(function (err) {
@@ -4336,6 +4342,7 @@
      behind it. The close is the Wednesday after the week ending, at midnight. */
   function payrollHours() {
     var pr = state.payroll;
+    if (!pr.periodsRequested) setTimeout(function () { if (!pr.periodsRequested) loadPayrollIndex(); }, 0);
     var picker = '<div class="filter-row cov-controls">' +
       '<label class="cov-ctl">Pay period<select class="suite-select" id="payroll-week">' +
       (pr.periods.length
@@ -4352,7 +4359,7 @@
         (pr.period && pr.period.closesAt ? '' : ' · automatic') + ' · changes after that are flagged</span>' : '') +
       '</div>';
 
-    if (pr.loading) return picker + loadingPanel('this pay period');
+    if (pr.loading || !pr.periodsRequested) return picker + loadingPanel('this pay period');
     if (!pr.periods.length) {
       return picker + '<section class="suite-panel"><div class="workflow-empty">' +
         'No Beeline hours have arrived yet. Once the scheduled report starts sending data, each pull is ' +
@@ -7999,6 +8006,10 @@
         state.payroll.tab = 'hours';
         state.payroll.review = 'all';
         state.payroll.afterCloseOnly = false;
+        // This opens the change's own week, so drawing the tab must not also
+        // ask for the weeks and land on the newest one.
+        state.payroll.periodsRequested = true;
+        if (!state.payroll.periods.length) state.payroll.loading = true;
         go('payroll', undefined, { keepQuery: true, record: sourceId, keepReturn: true });
         var openIt = function () {
           return openPayrollWeek(hourChange.weekEnding).then(function () {

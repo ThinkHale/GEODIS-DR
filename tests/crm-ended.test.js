@@ -346,6 +346,22 @@ console.log('— through the endpoint —');
   r = await post('ends', day([AVA, CARA]));
   t('the actives file posted as ends is refused', r.code === 400 && /not the CRM ends report/.test(r.body.error));
   t('and the ends file already there is kept', files['raw/crm-ends-latest.xlsx'] === keep);
+
+  // A workbook cut off part way through an upload still starts like a .xlsx.
+  const postRaw = async (type, b64) => {
+    const x = { code: null, body: null, set() { return x; }, status(c) { x.code = c; return x; },
+      json(b) { x.body = b; return x; }, send(b) { x.body = b; return x; } };
+    await exp.syncReport({ method: 'POST', query: { type }, body: { fileBase64: b64 }, get: h => (h === 'x-sync-key' ? KEY : '') }, x);
+    return x;
+  };
+  for (const [type, aoa] of [['crm', day([AVA, CARA])], ['beeline', beeAoa], ['ends', endsBook([ended(BEN, '11/20/2026', 'Quit')])]]) {
+    const had = Object.assign({}, files);
+    saved = [];
+    const whole = Buffer.from(book(aoa), 'base64');
+    r = await postRaw(type, whole.subarray(0, 2077).toString('base64'));
+    t('a cut-off ' + type + ' file is refused, and not with a 500 the flow would retry', whole.length > 2077 && r.code === 400 && /could not be opened/.test(r.body.error));
+    t('and nothing is saved over the good one', saved.length === 0 && Object.keys(had).every(k => files[k] === had[k]));
+  }
   r = await post('constructor', day([AVA]));
   t('an unknown type is refused', r.code === 400);
 

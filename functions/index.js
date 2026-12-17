@@ -3684,6 +3684,22 @@ exports.syncReport = onRequest({ region: 'us-central1', memory: '1GiB', secrets:
       return;
     }
 
+    /* The ZIP signature is only the first four bytes, so a workbook cut off part
+       way through still has it. On 2026-12-15 OneDrive handed the CRM flow 2 KB of
+       a 318 KB actives file: it was saved, failed to parse, and the flow's retries
+       of it overwrote the good file a second run had posted in between. So it has
+       to open before it can replace anything. A 400, because Power Automate
+       retries a 500 with the same broken bytes. */
+    let incomingSt = null;
+    try {
+      incomingSt = parseToState(buffer, type === 'beeline' ? 'beeline' : 'crm');
+    } catch (err) {
+      console.warn('Refused an unreadable ' + type + ' file of ' + buffer.length + ' bytes: ' + (err && err.message || err));
+      res.status(400).json({ ok: false, error: 'Uploaded ' + type + ' file could not be opened as a workbook (' + buffer.length +
+        ' bytes; it may have been cut off while uploading). It was not saved; the previous file is kept.' });
+      return;
+    }
+
     /* A CRM file far shorter than the one it would replace is a partial pull,
        not a smaller roster (see shrinkCheck in reconcile-core.js). It is refused
        BEFORE the save, like every other bad upload here, so yesterday's file and
@@ -3695,21 +3711,19 @@ exports.syncReport = onRequest({ region: 'us-central1', memory: '1GiB', secrets:
        at the wrong file would otherwise sit in this slot, end nobody, and look
        like a quiet month. It is the end-date column that makes it an ends report. */
     if (type === 'ends') {
-      let st = null;
-      try { st = parseToState(buffer, 'crm'); } catch (err) { st = null; }
-      if (!st || st.badgeCol === -1 || st.endCol === -1) {
+      if (incomingSt.badgeCol === -1 || incomingSt.endCol === -1) {
         res.status(400).json({ ok: false, error: 'This is not the CRM ends report: it needs a Badge Number and an ' +
           'Actual End Date column. It was not saved; the previous ends file is kept.' });
         return;
       }
     }
 
-    let prevCrmSt = null, newCrmSt = null;
+    let prevCrmSt = null;
+    const newCrmSt = type === 'crm' ? incomingSt : null;
     if (type === 'crm') {
       try {
         const prevBuf = await readRawFile('crm');
         if (prevBuf) prevCrmSt = parseToState(prevBuf, 'crm');
-        newCrmSt = parseToState(buffer, 'crm');
       } catch (err) {
         console.warn('Could not compare the CRM file with the stored one: ' + (err && err.message || err));
       }

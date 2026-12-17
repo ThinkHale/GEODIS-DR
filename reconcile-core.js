@@ -253,12 +253,17 @@
     var out = [];
     if (!st || !st.aoa) return out;
     var cell = function (row, col) { return col >= 0 ? normBadge(row[col]) : ''; };
+    var day = function (row, col) {
+      var d = col >= 0 ? parseDateVal(row[col]) : null;
+      return d ? d.toISOString().slice(0, 10) : '';
+    };
     st.aoa.slice(st.headerRow + 1).forEach(function (row) {
       if (!row) return;
       if (st.activeOnly && st.statusCol >= 0 && !isActive(row[st.statusCol])) return;
       var badge = cell(row, st.badgeCol), name = rowName(st, row);
       if (badge === '' && name === '') return;
-      out.push({ badge: badge, name: name, emp: cell(row, st.empCol), assignment: cell(row, st.assignNumCol) });
+      out.push({ badge: badge, name: name, emp: cell(row, st.empCol), assignment: cell(row, st.assignNumCol),
+        start: day(row, st.startCol), end: day(row, st.endCol) });
     });
     return out;
   }
@@ -340,6 +345,41 @@
     });
     return { ledger: { people: kept }, added: added, returned: returned, pruned: pruned,
       compared: sameReport(prevSt, nextSt) };
+  }
+  /* ---------- CRM's assignment number, for a week ----------
+     `lists` are people as listPeople() gives them, and the ended ledger's, the
+     most trusted first. Returns a lookup: (badge, employee number, week ending)
+     -> the Assignment Number, '' when CRM has none.
+
+     The badge is the Beeline assignment the hours are on, so it is asked before
+     the employee number. One person can have several assignments: then it is the
+     one that covers the week. If several do, all are given rather than one
+     guessed at; if none does, only a sole assignment is given. */
+  function assignmentLookup(lists) {
+    var byBadge = {}, byEmp = {}, byNumber = {};
+    (lists || []).forEach(function (people) {
+      (people || []).forEach(function (p) {
+        if (!p || !p.assignment) return;
+        var a = byNumber[p.assignment];
+        if (!a) a = byNumber[p.assignment] = { number: String(p.assignment), start: '', end: '' };
+        if (!a.start) a.start = p.start || '';
+        if (!a.end) a.end = p.end || p.endDate || '';
+        [[byBadge, p.badge], [byEmp, p.emp]].forEach(function (x) {
+          if (!x[1]) return;
+          var list = x[0][x[1]] || (x[0][x[1]] = []);
+          if (list.indexOf(a) === -1) list.push(a);
+        });
+      });
+    });
+    return function (badge, emp, weekEnding) {
+      var found = byBadge[badge] || byEmp[emp] || [];
+      var last = dayNumber(weekEnding);
+      if (found.length < 2 || last === null) return found.length === 1 ? found[0].number : '';
+      return found.filter(function (a) {
+        var from = dayNumber(a.start), to = dayNumber(a.end);
+        return (from === null || from <= last) && (to === null || to >= last - 6);
+      }).map(function (a) { return a.number; }).join('; ');
+    };
   }
   /* The ledger in the shape reconcile() looks people up in. A name is only
      offered as a match when nobody of that name is still on the file: somebody
@@ -1070,6 +1110,7 @@
     removedSince: removedSince,
     updateEndedLedger: updateEndedLedger,
     endedIndexFromLedger: endedIndexFromLedger,
+    assignmentLookup: assignmentLookup,
     normBadge: normBadge,
     isActive: isActive,
     regionOf: regionOf,

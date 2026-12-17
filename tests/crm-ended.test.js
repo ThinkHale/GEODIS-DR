@@ -42,8 +42,8 @@ console.log('— the same row on two days —');
   t('the assignment number is found', st.headers[st.assignNumCol] === 'Assignment Number');
   t('and is still not the badge', st.headers[st.badgeCol] === 'Badge Number');
   t('Beeline has none', bee([]).assignNumCol === -1);
-  t('a row lists its four identifiers', JSON.stringify(Core.listPeople(st)[0]) ===
-    JSON.stringify({ badge: '215005', name: 'Ava Reed', emp: '20750899', assignment: '10617061' }));
+  t('a row lists its four identifiers, and its dates', JSON.stringify(Core.listPeople(st)[0]) ===
+    JSON.stringify({ badge: '215005', name: 'Ava Reed', emp: '20750899', assignment: '10617061', start: '2025-08-18', end: '' }));
 }
 
 console.log('— who is missing —');
@@ -131,6 +131,28 @@ console.log('— the ledger, day by day —');
   t('a ledger that is not one is treated as empty', Core.updateEndedLedger({ people: 'x' }, mon, tue, { today: '2026-12-08' }).ledger.people.length === 1);
   t('a bad date is not written down', Core.updateEndedLedger(null, mon, tue, { today: 'yesterday' }).ledger.people[0].endDate === '');
   t('the input is left alone', d1.ledger.people.length === 1 && d2.ledger !== d1.ledger);
+}
+
+console.log('— the CRM assignment number for a week —');
+{
+  const on = [{ badge: 'B1', emp: 'E1', assignment: '10000001', start: '2026-11-30', end: '' },
+    { badge: 'B2', emp: 'E2', assignment: '10000002', start: '2026-01-05', end: '' },
+    { badge: 'B5', emp: 'E5', assignment: '10000051', start: '2026-01-05', end: '' },
+    { badge: 'B5', emp: 'E5', assignment: '10000052', start: '2026-02-05', end: '' }];
+  const ended = [{ badge: 'B1', emp: 'E1', assignment: '10000009', start: '2026-03-02', end: '2026-11-20' }];
+  const gone = [{ badge: 'B3', emp: 'E3', assignment: '10000003', endDate: '2026-12-08' },
+    { badge: 'B1', emp: 'E1', assignment: '10000009', endDate: '2026-11-23' }];
+  const of = Core.assignmentLookup([on, ended, gone]);
+  t('by badge', of('B2', 'E2', '2026-12-06') === '10000002');
+  t('of two, the one that covers the week', of('B1', 'E1', '2026-12-06') === '10000001' && of('B1', 'E1', '2026-11-15') === '10000009');
+  t('somebody who has left still has theirs', of('B3', 'E3', '2026-12-06') === '10000003');
+  t('by employee number when the badge is not in CRM', of('B2-new', 'E2', '2026-12-06') === '10000002');
+  t('two that both cover it are both given', of('B5', 'E5', '2026-12-06') === '10000051; 10000052');
+  t('several and none covering it: not guessed', of('B5', 'E5', '2025-12-07') === '');
+  t('nobody CRM knows has none', of('B8', '', '2026-12-06') === '' && of('', '', '2026-12-06') === '');
+  const read = Core.listPeople(Core.buildState([['Assignment Number', 'Employee', 'Start Date', 'Employee Number', 'Badge Number', 'Actual End Date'],
+    ['10000007', 'Ava Reed', new Date(Date.UTC(2026, 2, 2)), 'E7', '215005', '11/20/2026 12:00 AM']], 'crm'))[0];
+  t('the dates are read off the CRM report', read.start === '2026-03-02' && read.end === '2026-11-20');
 }
 
 console.log('— what the reconciliation makes of it —');

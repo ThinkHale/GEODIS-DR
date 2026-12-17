@@ -78,7 +78,7 @@ const registerWeek = {
   beeline: { takenAt: '2026-12-11T12:00:00Z', people: 4 },
   summaries: [{ branch: '20062', weekEnding: '2026-12-06', people: 4, corrections: 1 }],
   lines: [
-    { kind: 'unpaid', name: 'Cara Kim', badge: '777003', eid: '9000003', paid: 30, beeline: 38, diff: 8,
+    { kind: 'unpaid', name: 'Cara Kim', badge: '777003', eid: '9000003', assignment: '10400003', paid: 30, beeline: 38, diff: 8,
       submittedAt: '2026-12-10T14:12', ranAt: '2026-12-09T17:20', addedAfterPayroll: true, branch: '20062', market: 'Chicago', via: 'eid' },
     { kind: 'unpaid', name: 'Fern Holt', badge: '777007', eid: '9000007', paid: 10, beeline: 20, diff: 10, gig: true, branch: '20062', market: 'Chicago', via: 'eid' },
     { kind: 'notPaid', name: 'Ida Moss', badge: '777009', eid: '', paid: 0, beeline: 24, diff: 24, branch: '', market: 'Chicago' },
@@ -442,8 +442,17 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('nor under its own kind', !rowFor('Ida Moss'));
   await showPaid('settled');
   t('it has a place of its own', /Resolved \(1\)/.test($('#paid-kind').textContent) && !!rowFor('Ida Moss') && !rowFor('Cara Kim'));
-  t('explained lines are left out of the differences', !rowFor('Eli Park'));
   await showPaid('issues');
+  t('explained lines are left out of the differences', !rowFor('Eli Park'));
+  let csv = '';
+  w.Blob = function (parts) { csv = String(parts[0]); };
+  w.URL.createObjectURL = () => 'blob:x'; w.URL.revokeObjectURL = () => {};
+  click($('[data-payroll-export="paid"]'));
+  const csvRows = csv.split('\r\n').map(r => r.slice(1, -1).split('","'));
+  const asgCol = csvRows[0].indexOf('CRM assignment number');
+  t('the export carries the CRM assignment number, under its own heading', asgCol > -1 &&
+    csvRows.filter(r => r[1] === 'Cara Kim')[0][asgCol] === '10400003' && csvRows.filter(r => r[1] === 'Dan Lopez')[0][asgCol] === '' &&
+    csvRows.every(r => r.length === csvRows[0].length));
   t('somebody owed says it is an open task, with the way to resolve it', /Owed · open task/.test(rowFor('Cara Kim').textContent) &&
     !!rowFor('Cara Kim').querySelector('[data-owed="2026-12-06|e:9000003"]'));
   await showPaid('settled');

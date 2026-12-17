@@ -3146,12 +3146,12 @@
     if (kind === 'paid') {
       var paidLines = state.payroll.filteredPaid || [];
       downloadCsvFile('Payroll_Paid_vs_Beeline_' + (state.payroll.paidWeek || '') + '_' + suffix,
-        ['Week ending', 'Associate', 'Badge', 'EID', 'What', 'Paid hours', 'Beeline hours', 'Difference',
+        ['Week ending', 'Associate', 'Badge', 'EID', 'CRM assignment number', 'What', 'Paid hours', 'Beeline hours', 'Difference',
           'After payroll', 'GIG', 'In Beeline', 'Payroll ran', 'Branch', 'Market', 'Matched by', 'Branch summary',
           'Owed status', 'Owed note'],
         paidLines.map(function (l) {
           var it = owedItemOf(l);
-          return [state.payroll.paidWeek, l.name || '', l.badge || '', l.eid || '', PayrollCore.REGISTER_KINDS[l.kind] || l.kind,
+          return [state.payroll.paidWeek, l.name || '', l.badge || '', l.eid || '', l.assignment || '', PayrollCore.REGISTER_KINDS[l.kind] || l.kind,
             l.kind === 'notPaid' ? '' : l.paid, l.kind === 'notBilled' ? '' : l.beeline, l.diff,
             l.addedAfterPayroll ? 'Yes' : 'No', l.gig ? 'Yes' : 'No', l.submittedAt || '', l.ranAt || '', l.branch || '', l.market || '',
             l.via === 'name' ? 'Name' : l.via === 'eid' ? 'Employee Number' : '', l.because || '',

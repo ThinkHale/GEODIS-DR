@@ -2205,7 +2205,7 @@ async function handleTimesheets(req, res) {
    had left the 12/14 actives file, with the ends report last in on 12/11, had no
    employee number and were reported as owed hours the registers had paid. */
 async function crmPeopleByEid() {
-  const byEid = new Map(), eidOfBadge = new Map();
+  const byEid = new Map(), eidOfBadge = new Map(), lists = [];
   // The first source to name a badge or an employee number is the one believed.
   const add = p => {
     if (!p || !p.emp || !p.badge) return;
@@ -2217,17 +2217,21 @@ async function crmPeopleByEid() {
     try { buf = await readRawFile(type); } catch (err) { buf = null; }
     if (!buf) continue;
     try {
-      Core.listPeople(parseToState(buf, 'crm')).forEach(add);
+      const people = Core.listPeople(parseToState(buf, 'crm'));
+      lists.push(people);
+      people.forEach(add);
     } catch (err) {
       console.warn('The CRM ' + type + ' report could not be read for the payroll register: ' + (err && err.message || err));
     }
   }
   try {
-    (await readEndedLedger()).people.forEach(add);
+    const left = (await readEndedLedger()).people;
+    lists.push(left);
+    left.forEach(add);
   } catch (err) {
     console.warn('The ended ledger could not be read for the payroll register: ' + (err && err.message || err));
   }
-  return { byEid, eidOfBadge };
+  return { byEid, eidOfBadge, assignmentOf: Core.assignmentLookup(lists) };
 }
 async function registersOfWeek(week) {
   const [files] = await bucket.getFiles({ prefix: REGISTER_DIR + '/' + week + '/' });
@@ -2287,6 +2291,8 @@ async function registerComparison(week, registers, cache) {
       return p ? { badge: p.badge, name: p.name, market: marketOfBadge.get(p.badge) || '' } : null;
     }
   });
+  // CRM's own number for the assignment, for whoever looks the line up there.
+  result.lines.forEach(l => { l.assignment = crm.assignmentOf(String(l.badge || ''), String(l.eid || ''), week); });
   result.beeline = latest ? { takenAt: latest.takenAt || '', people: beeRows.length } : null;
   result.summaries = summaries.map(s => ({ branch: s.branch, weekEnding: s.weekEnding, fileName: s.fileName,
     receivedAt: s.receivedAt, people: s.people, corrections: s.corrections }));

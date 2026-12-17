@@ -25,7 +25,7 @@ body.suite-active>header,body.suite-active>main,body.suite-active>.foot{display:
    container. `display:contents` keeps them as direct participants in the form's
    grid -- without it the whole set collapses into one grid cell and the
    two-column layout is lost the moment the kind is picked. */
-.task-kind-fields{display:contents}
+.task-kind-fields{display:contents}.task-kind-fields[hidden]{display:none}.working-select{margin-top:5px;font-size:11px;padding:3px 6px}
 .task-kind-note{grid-column:1/-1;margin:-4px 0 2px;font-size:11.5px;color:var(--suite-muted);line-height:1.5}
 .task-kind-note:empty{display:none}
 .field-preview.full{grid-column:1/-1}.suite-field label{font-size:10.5px;font-weight:600;color:var(--suite-muted);text-transform:uppercase}.suite-field input,.suite-field select,.suite-field textarea{width:100%;border:1px solid var(--suite-line);border-radius:6px;padding:9px;font:12px Inter}.suite-modal-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px;padding-top:4px}

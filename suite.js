@@ -169,7 +169,7 @@
       // render loop from asking twice; null weeks means not asked yet.
       paidWeeks: null, paidWeek: '', paid: null, paidLoading: false, paidKind: 'issues', paidWorkers: 'regular', paidRequested: false,
       // Completed discrepancies are hidden until asked for: "Anything still open".
-      discrepancyStatus: 'open', discrepancyLocation: 'all', issueSource: 'all', missingDate: false,
+      discrepancyStatus: 'open', discrepancyLocation: 'all', issueSource: 'all', working: 'all', missingDate: false,
       afterCloseOnly: false, review: 'all',
       // Unreviewed hour changes on closed weeks, from the daily timesheet report.
       // Held here rather than in stores: they come from their own source and a
@@ -276,6 +276,7 @@
       state.payroll.discrepancyStatus = params.get('status') || 'open';
       state.payroll.discrepancyLocation = routeSite(params, 'payroll');
       state.payroll.issueSource = routeChoice(params, 'from', ['all'].concat(PAYROLL_SOURCES.map(function (x) { return x[0]; })), 'all');
+      state.payroll.working = routeChoice(params, 'working', ['all', 'active', 'inactive', 'unknown'], 'all');
       state.payroll.missingDate = params.get('missing') === '1';
       state.payroll.afterCloseOnly = params.get('afterClose') === '1';
       state.payroll.review = routeChoice(params, 'review', ['all', 'reviewed', 'unreviewed'], 'all');
@@ -446,6 +447,37 @@
     return byName.length === 1 ? byName[0] : null;
   }
 
+  /* ---------- still working, or not ----------
+     People who have left still claim hours, so a payroll issue says which it is.
+     The roster answers for anybody it knows; a person may say otherwise on an
+     issue they raised (stored as the task's currentStatus), and that wins.
+
+     "Ended" on one badge is not "gone" when the same name is working under
+     another: people are re-badged, and the old badge stays behind. */
+  var WORKING = 'Active', NOT_WORKING = 'No longer active';
+  var workingNames = null;
+  function hasEnded(p) {
+    if (p.former) return true;
+    if (p.status !== 'Ended') return false;
+    var end = Date.parse(p.endDate || '');
+    return isNaN(end) || end <= Date.now();      // an end date still to come is not an end yet
+  }
+  function rosterStanding(p) {
+    if (!p) return '';
+    if (!hasEnded(p)) return WORKING;
+    if (!workingNames) {
+      workingNames = {};
+      allProfiles().forEach(function (x) {
+        if (x.name && !hasEnded(x)) workingNames[x.name.trim().toLowerCase()] = true;
+      });
+    }
+    return workingNames[String(p.name || '').trim().toLowerCase()] ? WORKING : NOT_WORKING;
+  }
+  function workingStatus(rec) {
+    if (rec.currentStatus === WORKING || rec.currentStatus === NOT_WORKING) return rec.currentStatus;
+    return rosterStanding(rec.badge ? profile(rec.badge) : null);
+  }
+
   /* ---------- data ---------- */
   function rebuild() {
     var stores = {
@@ -488,6 +520,7 @@
     var get = function (key) { return appConfigValue(key); };
     stores.attendancePolicy = (SuiteData.policyFromConfig ? SuiteData.policyFromConfig(get) : null);
     state.profiles = SuiteData.buildProfiles(state.records || [], stores);
+    workingNames = null;
     validateMarket();
   }
 
@@ -786,6 +819,7 @@
       extras.status = state.payroll.discrepancyStatus === 'open' ? '' : state.payroll.discrepancyStatus;
       extras[SITE_PARAM.payroll] = state.payroll.discrepancyLocation; extras.missing = state.payroll.missingDate ? '1' : '';
       extras.from = state.payroll.issueSource === 'all' ? '' : state.payroll.issueSource;
+      extras.working = state.payroll.working === 'all' ? '' : state.payroll.working;
       extras.afterClose = state.payroll.afterCloseOnly ? '1' : ''; extras.review = state.payroll.review;
     } else if (state.view === 'associates') {
       extras.status = state.statusFilter; extras.quick = state.associateQuick;
@@ -1427,7 +1461,7 @@
       Object.assign(state.tasks, { kind: 'all', status: 'all', urgency: 'urgent', source: 'all', showDone: false });
     } else if (name === 'payroll-open') {
       Object.assign(state.payroll, { tab: 'discrepancies', discrepancyStatus: 'open', discrepancyLocation: 'all',
-        issueSource: 'all', missingDate: false, afterCloseOnly: false, review: 'all' });
+        issueSource: 'all', working: 'all', missingDate: false, afterCloseOnly: false, review: 'all' });
     } else if (name === 'timeoff-needs') {
       Object.assign(state.timeoff, { status: 'all', type: 'all', window: 'all', needsAction: true });
     }
@@ -3140,7 +3174,7 @@
            its date means -- the pipelines are otherwise indistinguishable
            in a spreadsheet, and a hand-raised task's date is when it was
            raised, not when the pay went wrong. */
-        ['Associate', 'Badge', 'Site', 'Raised', 'Date', 'Date means', 'Week ending', 'Details', 'Status', 'Source'],
+        ['Associate', 'Badge', 'Site', 'Raised', 'Date', 'Date means', 'Week ending', 'Details', 'Status', 'Source', 'Working status'],
         rows.map(function (row) {
           var person = profile(row.badge);
           var rec = row.rec;
@@ -3148,7 +3182,7 @@
             row.kind === 'task' ? 'By hand' : PAYROLL_SOURCES.filter(function (x) { return x[0] === row.source; })[0][1], row.date || '',
             row.dateIsRaised ? 'Raised' : 'Issue date', row.weekEnding || '',
             [row.heading, row.detail].filter(Boolean).join(' — '),
-            row.pipeline.statusMeta(rec.status).label, rec.source || ''];
+            row.pipeline.statusMeta(rec.status).label, rec.source || '', workingStatus(rec) || 'Not known'];
         }));
       state.shell.announcement = rows.length + ' filtered payroll issues exported.';
     }
@@ -3878,12 +3912,19 @@
     });
     /* A task about somebody archived off the roster is hidden, not closed, until
        "Show archived" asks for it -- or until it is the one being opened. */
-    var archived = inScope.filter(archivedRecord);
+    var archived = inScope.filter(function (t) { return archivedRecord(t) && !owedToLeaver(t); });
     archivedTaskCount = archived.filter(TasksCore.isOpen).length;
     var show = state.tasks.showArchived ||
       (state.highlightId && archived.some(function (t) { return t.id === state.highlightId; }));
-    taskCache = groupPastRequests(show ? inScope : inScope.filter(function (t) { return !archivedRecord(t); }));
+    taskCache = groupPastRequests(show ? inScope : inScope.filter(function (t) { return archived.indexOf(t) === -1; }));
     return taskCache;
+  }
+  /* Pay is the one thing still outstanding after somebody leaves. An open issue
+     a person raised, or hours the registers show owed, stays in view however
+     long ago they left; hiding it is how they get forgotten. */
+  function owedToLeaver(t) {
+    return TasksCore.kindMeta(t.kind).key === 'payroll' && TasksCore.isOpen(t) &&
+      (!t.derived || t.sourceKind === 'owed');
   }
   /* Past requests, shown once. One is left as itself, so Open lands on it; two
      or more become a single row that opens Time Off on exactly those. Grouped
@@ -4094,7 +4135,9 @@
                     crmAssignmentCell(p)
                   : t.name ? '<div class="name">' + esc(t.name) + '</div>' +
                     '<div class="sub warn-text">no profile' + (t.location ? ' · ' + esc(t.location) : '') + '</div>'
-                  : '<span class="sub">' + esc(t.location || '—') + '</span>') + '</td>' +
+                  : '<span class="sub">' + esc(t.location || '—') + '</span>') +
+      (kind.key === 'payroll' && workingStatus(t) === NOT_WORKING
+        ? '<div class="sub warn-text">' + NOT_WORKING + '</div>' : '') + '</td>' +
       '<td>' + esc(shortWhen(t.createdAt) || '—') + '<div class="sub">' + esc(t.source || '') + '</div></td>' +
       '<td>' + urgencyChip(t, now) + '</td>' +
       /* A derived task is a view of a record that lives elsewhere. Its status
@@ -4306,6 +4349,20 @@
       if (state.payroll.missingDate && (row.kind !== 'discrepancy' || row.date)) return false;
       return true;
     });
+    var standingOf = function (row) {
+      var says = workingStatus(row.rec);
+      return says === WORKING ? 'active' : says === NOT_WORKING ? 'inactive' : 'unknown';
+    };
+    var standingRows = beforeStatus.filter(payrollStatusFilter);
+    var standingCount = function (key) {
+      return standingRows.filter(function (row) { return standingOf(row) === key; }).length;
+    };
+    var workingOptions = [['all', 'Active or not'], ['active', WORKING + ' (' + standingCount('active') + ')'],
+      ['inactive', NOT_WORKING + ' (' + standingCount('inactive') + ')'],
+      ['unknown', 'Not known (' + standingCount('unknown') + ')']];
+    if (state.payroll.working !== 'all') {
+      beforeStatus = beforeStatus.filter(function (row) { return standingOf(row) === state.payroll.working; });
+    }
     var all = beforeStatus.filter(payrollStatusFilter).sort(function (a, b) {
       // What somebody reported comes before what the suite noticed: there can be
       // hundreds of the second, and the table is capped.
@@ -4353,6 +4410,7 @@
         }))) +
       attendanceSelect('payroll-location', 'Site', state.payroll.discrepancyLocation,
         [['all', 'All sites']].concat(payrollLocations.map(function (location) { return [location, location]; }))) +
+      attendanceSelect('payroll-working', 'Working status', state.payroll.working, workingOptions) +
       '<label class="cov-ctl"><input type="checkbox" id="payroll-missing-date"' +
       (state.payroll.missingDate ? ' checked' : '') + '> <span>Missing date only</span></label>' +
       '<button type="button" class="suite-btn" data-payroll-export="discrepancies">Export filtered</button></div>' +
@@ -4364,6 +4422,20 @@
         : empty('Nothing raised yet', 'Payroll issues arrive from the GEODIS Payroll Discrepancy Form, ' +
             'or from the + Payroll issue button.')) +
       '</section>';
+  }
+
+  /* Said on every row; changeable on the ones a person raised. A form
+     discrepancy and a watched row take theirs from the roster. */
+  function workingCell(row) {
+    var says = workingStatus(row.rec);
+    if (row.kind !== 'task' || !mayEdit()) {
+      return says === NOT_WORKING ? '<div class="sub warn-text">' + NOT_WORKING + '</div>' : '';
+    }
+    return '<select class="suite-select working-select" data-working="' + esc(row.id) +
+      '" aria-label="Working status of ' + esc(row.name || 'this associate') + '">' +
+      (says ? [] : [['', 'Active or not?']]).concat([[WORKING, WORKING], [NOT_WORKING, NOT_WORKING]]).map(function (o) {
+        return '<option value="' + esc(o[0]) + '"' + (o[0] === says ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+      }).join('') + '</select>';
   }
 
   function payrollRowHtml(row, now) {
@@ -4378,7 +4450,8 @@
       (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(p.name) + '</div>' +
            '<div class="sub">' + idLine(p) + '</div>'
          : '<div class="name">' + esc(row.name || 'Unknown') + '</div>' +
-           '<div class="sub warn-text">Not matched to a profile</div>') + '</td>' +
+           '<div class="sub warn-text">' + (row.kind === 'task' ? 'Not on the roster' : 'Not matched to a profile') + '</div>') +
+      workingCell(row) + '</td>' +
       '<td>' + esc(row.location || '—') + '</td>' +
       '<td>' + (row.date
         ? esc(formatDate(row.date) || row.date) + (row.dateIsRaised ? '<div class="sub">raised</div>' : '')
@@ -7633,9 +7706,14 @@
      findByAnyId -- so nobody is forced to look up a different number to type
      the one they already know. */
   function rosterDatalist() {
-    return '<datalist id="roster-list">' + allProfiles().slice(0, 2000).map(function (p) {
+    /* Everybody, with those who have left last and marked: they were cut off by
+       a cap of 2,000, so the people claiming hours after leaving were exactly
+       the ones nobody could pick. */
+    var people = allProfiles(), gone = people.filter(hasEnded);
+    return '<datalist id="roster-list">' + people.filter(function (p) { return !hasEnded(p); }).concat(gone).map(function (p) {
       return '<option value="' + esc(p.empNumber || p.badge) + '">' + esc(p.name) +
-        ' · ' + esc(p.market) + (p.empNumber ? '' : ' · badge ' + esc(p.badge)) + '</option>';
+        (p.market ? ' · ' + esc(p.market) : '') + (p.empNumber ? '' : ' · badge ' + esc(p.badge)) +
+        (rosterStanding(p) === NOT_WORKING ? ' · no longer active' : '') + '</option>';
     }).join('') + '</datalist>';
   }
   /* An option may be a plain string, or a [value, label] pair when the two
@@ -7669,7 +7747,7 @@
   var TASK_FORMS = {
     note:       ['title', 'associate', 'market', 'due', 'owner', 'detail'],
     attendance: ['associate', 'exceptionType', 'exceptionDate', 'detail'],
-    payroll:    ['associate', 'weekEnding', 'issueType', 'detail'],
+    payroll:    ['associate', 'offRoster', 'workingStatus', 'weekEnding', 'issueType', 'detail'],
     status:     ['associate', 'currentStatus'],
     terminate:  ['associate', 'due', 'detail'],
     system:     ['associate', 'market', 'due', 'detail'],
@@ -7693,7 +7771,8 @@
       .map(function (k) { return [k.key, k.label]; });
   }
   var TASK_KIND_NOTES = {
-    payroll: 'Payroll issues escalate after ' + TasksCore.kindMeta('payroll').hours + ' hours, not the usual 48.',
+    payroll: 'Payroll issues escalate after ' + TasksCore.kindMeta('payroll').hours + ' hours, not the usual 48. ' +
+      'Somebody who no longer works here can be picked too, or typed in if the roster no longer has them.',
     attendance: 'Recorded here so it is not forgotten. The occurrence itself still belongs on the PLX workbook.',
     status: 'For chasing a system that disagrees about somebody. The current reading is filled in from the reconciliation.',
     terminate: 'Closes itself when the next CRM assignment run shows the assignment ended.',
@@ -7710,7 +7789,7 @@
 
   function taskFieldsFor(kind, badge) {
     var spec = TASK_FORMS[kind] || TASK_FORMS.note;
-    var p = badge ? profile(badge) : null;
+    var p = badge ? findByAnyId(badge) : null;
     var out = spec.map(function (name) {
       switch (name) {
         case 'title':
@@ -7720,7 +7799,22 @@
           return field('Associate' + (kind === 'note' || kind === 'other' ? ' (optional)' : ''),
             'badge', 'badge-optional', badge || '') +
             '<div class="field-preview full" id="task-associate-preview" role="status">' +
-            (p ? 'Linked to ' + esc(p.name) + ' · ' + idLine(p) : 'No associate linked') + '</div>';
+            esc(associatePreview(badge, kind)) + '</div>';
+        case 'offRoster':
+          /* Somebody who left before the roster's window has no profile to pick,
+             and those are the people who turn up claiming old hours. Shown by
+             syncPayrollPerson() only when what was typed reaches nobody. */
+          var offScoped = accountMarkets().length > 0, offMarkets = taskMarketChoices();
+          return '<div class="task-kind-fields" id="task-offroster-name" hidden>' +
+            field('Their full name', 'offName', 'text', '') + '</div>' +
+            '<div class="task-kind-fields" id="task-offroster-market" hidden>' +
+            field(offScoped ? 'Market' : 'Market (optional)', 'market', 'select',
+              state.market !== 'all' && offMarkets.indexOf(state.market) !== -1 ? state.market
+                : offMarkets.length === 1 ? offMarkets[0] : '',
+              [['', offScoped ? 'Pick a market' : 'No market']].concat(offMarkets)) + '</div>';
+        case 'workingStatus':
+          return field('Working status', 'workingStatus', 'select', rosterStanding(p),
+            [['', 'Active or not?'], WORKING, NOT_WORKING]);
         case 'exceptionType':
           return field('Exception', 'exceptionType', 'select', TasksCore.EXCEPTION_TYPES[0],
             TasksCore.EXCEPTION_TYPES);
@@ -7757,6 +7851,45 @@
     return out;
   }
 
+  function sameName(v) {
+    var lower = String(v || '').trim().toLowerCase();
+    return lower ? allProfiles().filter(function (p) { return String(p.name || '').trim().toLowerCase() === lower; }) : [];
+  }
+  // Plain text: the caller escapes it, or sets it as textContent.
+  function associatePreview(typed, kind) {
+    typed = String(typed || '').trim();
+    var p = typed ? findByAnyId(typed) : null;
+    if (p) {
+      return 'Linked to ' + p.name + ' · ' + (p.empNumber ? 'EID ' + p.empNumber : 'Badge ' + p.badge) +
+        (rosterStanding(p) === NOT_WORKING ? ' · no longer active' : '');
+    }
+    if (!typed) return 'No associate linked';
+    if (sameName(typed).length > 1) return 'More than one person has that name — use their EID or badge';
+    return kind === 'payroll' ? 'Not on the roster — fill in their details below and the issue is kept under their name'
+      : 'No roster match yet';
+  }
+  /* The payroll form follows whoever is in the Associate box: the roster says
+     whether they still work here, and somebody it does not know gets a name and
+     a market asked for. `settled` is false while they are still typing, so the
+     extra boxes do not jump in and out under a half-typed number. */
+  function syncPayrollPerson(settled) {
+    var form = document.querySelector('[data-form="task"]');
+    var nameBox = form && form.querySelector('#task-offroster-name');
+    if (!nameBox) return;
+    var typed = form.querySelector('[name="badge"]').value.trim();
+    var p = findByAnyId(typed);
+    var unknown = !!typed && !p && sameName(typed).length < 2;
+    if (unknown && !settled) return;
+    nameBox.hidden = !unknown;
+    form.querySelector('#task-offroster-market').hidden = !(unknown || (p && !p.market));
+    var name = form.querySelector('[name="offName"]');
+    if (unknown && !/\d/.test(typed) && (!name.value.trim() || name.value === name.dataset.filled)) {
+      name.value = name.dataset.filled = typed;
+    }
+    var working = form.querySelector('[name="workingStatus"]');
+    if (!working.dataset.chosen) working.value = p ? rosterStanding(p) : unknown ? NOT_WORKING : '';
+  }
+
   /* What is missing, in the words of the kind being raised. The old form asked
      one question of everybody -- "a task needs a description" -- which was no
      help at all to somebody filing an attendance note who had left the date
@@ -7767,7 +7900,7 @@
       return 'Time off is not raised as a task. Raise it on the IL PTO tracker — it then shows on the Time Off page.';
     }
     var needsWho = ['attendance', 'payroll', 'status', 'terminate'];
-    if (needsWho.indexOf(kind) !== -1 && !String(data.badge || '').trim()) {
+    if (needsWho.indexOf(kind) !== -1 && !String(data.badge || '').trim() && !(kind === 'payroll' && data.name)) {
       return 'A ' + TasksCore.kindMeta(kind).label.toLowerCase() + ' is about a person — pick an associate.';
     }
     if (kind === 'attendance' && !String(data.exceptionDate || '').trim()) {
@@ -7789,7 +7922,7 @@
     var scope = accountMarkets();
     if (scope.length && !String(data.market || '').trim()) {
       var covers = 'your account covers only ' + scope.join(' and ');
-      return (TASK_FORMS[kind] || []).indexOf('market') !== -1
+      return kind === 'payroll' || (TASK_FORMS[kind] || []).indexOf('market') !== -1
         ? 'Pick the market this is for — ' + covers + ', so a task with no market cannot be saved.'
         : 'That associate has no verified market on the roster, and ' + covers +
           ', so this cannot be saved from your account.';
@@ -7939,6 +8072,7 @@
       '<form class="suite-form" data-form="' + type + '">' + fields +
       '<div class="suite-modal-actions"><button type="button" class="suite-btn" data-close>Cancel</button>' +
       '<button class="suite-btn primary">' + (type === 'task' ? 'Create task' : 'Add local request') + '</button></div></form></div></div>');
+    syncPayrollPerson(true);
     activateDialog('[name="title"],[name="id"],[name="badge"]');
   }
 
@@ -8075,7 +8209,7 @@
       if (sourcePanel === 'payroll') {
         state.payroll.tab = 'discrepancies';
         state.payroll.discrepancyStatus = 'all'; state.payroll.discrepancyLocation = 'all';
-        state.payroll.issueSource = 'all'; state.payroll.missingDate = false;
+        state.payroll.issueSource = 'all'; state.payroll.working = 'all'; state.payroll.missingDate = false;
       }
       var hourChange = sourcePanel === 'payroll' && (state.payroll.openChanges || [])
         .filter(function (c) { return c.id === sourceId; })[0];
@@ -8793,6 +8927,17 @@
       });
       return;
     }
+    if (e.target.dataset && e.target.dataset.working) {
+      var workTask = (state.stores.tasks || []).filter(function (x) { return x.id === e.target.dataset.working; })[0];
+      var says = e.target.value, workActor = workTask && says ? currentActor(true) : null;
+      if (!workActor) { render(); return; }
+      // A fact about the person, not work on the issue: updatedAt stays where
+      // it was, so saying it does not restart the clock.
+      var workPatch = TasksCore.pipeline.applyNote(workTask, 'Marked ' + says.toLowerCase(), workActor);
+      workPatch.currentStatus = says;
+      persist('tasks', workPatch, 'tasks').then(function () { render(); });
+      return;
+    }
     if (e.target.classList.contains('status-select')) {
       var kind = e.target.dataset.statusKind || 'timeoff';
       var pipe = PIPELINES[kind];
@@ -8945,6 +9090,7 @@
     if (e.target.id === 'timeoff-completed') { state.timeoff.showCompleted = e.target.checked; render(); }
     if (e.target.id === 'payroll-status') { state.payroll.discrepancyStatus = e.target.value; render(); return; }
     if (e.target.id === 'payroll-source') { state.payroll.issueSource = e.target.value; render(); return; }
+    if (e.target.id === 'payroll-working') { state.payroll.working = e.target.value; render(); return; }
     if (e.target.id === 'payroll-location') { state.payroll.discrepancyLocation = e.target.value; render(); return; }
     if (e.target.id === 'payroll-missing-date') { state.payroll.missingDate = e.target.checked; render(); return; }
     if (e.target.id === 'payroll-after-close') { state.payroll.afterCloseOnly = e.target.checked; render(); return; }
@@ -8974,6 +9120,8 @@
   /* On `document`, not on the suite root: the dialog is appended to <body>, so a
      listener bound to the root never sees it. */
   document.addEventListener('change', function (e) {
+    if (e.target.matches && e.target.matches('[data-form="task"] [name="badge"]')) { syncPayrollPerson(true); return; }
+    if (e.target.matches && e.target.matches('[data-form="task"] [name="workingStatus"]')) { e.target.dataset.chosen = '1'; return; }
     if (!e.target.matches || !e.target.matches('[data-form="task"] [name="kind"]')) return;
     var box = document.getElementById('task-fields');
     var note = document.getElementById('task-kind-note');
@@ -8985,6 +9133,7 @@
       box.innerHTML = taskFieldsFor(e.target.value, chosen ? chosen.value : '');
       var nextMarket = box.querySelector('[name="market"]');
       if (chosenMarket && nextMarket) nextMarket.value = chosenMarket.value;
+      syncPayrollPerson(true);
     }
     if (note) note.textContent = taskKindNote(e.target.value);
   });
@@ -8992,9 +9141,9 @@
   document.addEventListener('input', function (e) {
     if (e.target.matches('[data-form="task"] [name="badge"]')) {
       var preview = document.getElementById('task-associate-preview');
-      var match = findByAnyId(e.target.value);
-      if (preview) preview.textContent = match ? 'Linked to ' + match.name + ' · ' + (match.empNumber || match.badge) :
-        (e.target.value.trim() ? 'No roster match yet' : 'No associate linked');
+      var raising = document.querySelector('[data-form="task"] [name="kind"]');
+      if (preview) preview.textContent = associatePreview(e.target.value, raising && raising.value);
+      syncPayrollPerson(false);
       return;
     }
     if (e.target.id !== 'connect-search') return;
@@ -9215,6 +9364,7 @@
     var form = e.target.closest('[data-form]');
     if (!form) return;
     e.preventDefault();
+    syncPayrollPerson(true);       // before the form is read: it may fill in the name and status
     var type = form.dataset.form, data = Object.fromEntries(new FormData(form));
     ['minutes', 'points', 'hours', 'openings', 'filled'].forEach(function (k) {
       if (k in data) data[k] = Number(data[k]) || 0;
@@ -9227,6 +9377,21 @@
       var who = findByAnyId(data.badge);
       if (who) {
         data.badge = who.badge;
+      } else if (type === 'task' && data.kind === 'payroll') {
+        /* Allowed, because people who left long ago are who claims old hours.
+           A number is kept as their id; words are their name. */
+        var typedWho = String(data.badge).trim(), numbered = /\d/.test(typedWho);
+        if (sameName(typedWho).length > 1) {
+          alert('More than one person is called ' + typedWho + '. Use their EID or badge so this reaches the right one.');
+          return;
+        }
+        data.name = String(data.offName || '').trim() || (numbered ? '' : typedWho);
+        if (!data.name) {
+          syncPayrollPerson(true);
+          alert('"' + typedWho + '" is not on the roster. Type their full name so the issue can be found again.');
+          return;
+        }
+        data.badge = numbered ? SuiteData.normBadge(typedWho) : '';
       } else {
         data.badge = SuiteData.normBadge(data.badge);
         if (!confirm('"' + data.badge + '" does not match any EID, badge, or timeclock id on the ' +
@@ -9250,7 +9415,13 @@
       var p = data.badge ? profile(data.badge) : null;
       // The associate's roster market is what the server checks; the picked one
       // stands in only when nobody is linked, or the roster cannot place them.
-      if (p) { data.name = p.name; data.market = p.market || data.market || ''; data.location = p.locationLabel || ''; }
+      if (p) { data.name = p.name || data.name || ''; data.market = p.market || data.market || ''; data.location = p.locationLabel || ''; }
+      /* Active, about somebody the roster also has as active, is not stored: the
+         roster goes on answering, so the issue says so when they leave. */
+      if (data.kind === 'payroll') {
+        data.currentStatus = data.workingStatus === WORKING && rosterStanding(p) === WORKING ? '' : data.workingStatus || '';
+      }
+
 
       var problem = taskFormProblem(data, p);
       if (problem) { alert(problem); return; }

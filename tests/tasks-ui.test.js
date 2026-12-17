@@ -361,6 +361,20 @@ const upload = (kind, aoa, name) => {
   const scopedTask = posts.filter(p => p.url && p.url.indexOf('tasks=1') !== -1).pop();
   t('with one, it is saved carrying that market', !!scopedTask &&
     scopedTask.body.kind === 'other' && scopedTask.body.market === 'Chicago');
+  /* The server places a person it has never heard of by the record's own market,
+     so a market-scoped manager has to be asked for one. */
+  click($('.suite-add'));
+  await settle(30);
+  await pickKind('payroll');
+  $('[data-form="task"] [name="badge"]').value = 'Wren Gonefar';
+  $('[data-form="task"] [name="weekEnding"]').value = '2026-01-04';
+  $('[data-form="task"] [name="badge"]').dispatchEvent(new w.Event('change', { bubbles: true }));
+  t('a payroll issue about somebody off the roster starts on the one market the account has',
+    $('[data-form="task"] [name="market"]').value === 'Chicago');
+  await submitNow();
+  const goneTask = posts.filter(p => p.url && p.url.indexOf('tasks=1') !== -1).pop();
+  t('and is saved in it', goneTask.body.name === 'Wren Gonefar' && goneTask.body.market === 'Chicago' &&
+    goneTask.body.currentStatus === 'No longer active');
   w.__setRole('colleague');
   await settle(160);
 

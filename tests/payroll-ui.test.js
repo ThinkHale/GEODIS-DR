@@ -8,7 +8,11 @@ const t = (n, c) => { if (c) pass++; else { fail++; console.log('  FAIL: ' + n);
 const records = [
   { badge: '215001', person: 'Luz Grachen', action: 'matched', actionLabel: 'M', reason: '', market: 'Chicago' },
   { badge: '215002', person: 'Abel Munoz', action: 'matched', actionLabel: 'M', reason: '', market: 'Chicago' },
-  { badge: '300501', person: 'Nia Ford', action: 'matched', actionLabel: 'M', reason: '', market: 'Granite City' }
+  { badge: '300501', person: 'Nia Ford', action: 'matched', actionLabel: 'M', reason: '', market: 'Granite City' },
+  // Left long enough ago to be archived off the roster.
+  { badge: '215090', person: 'Gwen Leftwell', action: 'endCrm', actionLabel: 'End', reason: '', market: 'Chicago', endDate: '1/5/2026' },
+  // An old badge of somebody working under a new one: ended there, not gone.
+  { badge: '215091', person: 'Abel Munoz', action: 'endCrm', actionLabel: 'End', reason: '', market: 'Chicago', endDate: '1/6/2026' }
 ];
 let stores = {
   attendance: [], timeOff: [], requisitions: [], performance: [], shifts: [],
@@ -198,6 +202,99 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('a payroll issue can be raised from here, already that kind', $('[data-form="task"] [name="kind"]').value === 'payroll' &&
     !!$('[data-form="task"] [name="weekEnding"]') && !!$('[data-form="task"] [name="issueType"]'));
   click($('#suite-modal [data-close]'));
+
+  /* People who have left still claim hours, and an issue about one has to stay
+     where somebody will see it. */
+  console.log('— an associate who no longer works here —');
+  const inForm = n => $('[data-form="task"] [name="' + n + '"]');
+  const typeWho = async v => {
+    inForm('badge').value = v;
+    inForm('badge').dispatchEvent(new w.Event('input', { bubbles: true }));
+    inForm('badge').dispatchEvent(new w.Event('change', { bubbles: true }));
+    await settle(10);
+  };
+  const raise = async () => {
+    const before = posts.length;
+    $('[data-form="task"]').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await settle(60);
+    const sent = posts.slice(before);
+    const post = sent.find(p => p.url && p.url.indexOf('tasks=1') !== -1);
+    return { saved: post && post.body, said: (sent.find(p => p.alert) || {}).alert || '' };
+  };
+  const askedName = () => !$('#task-offroster-name').hidden, askedMarket = () => !$('#task-offroster-market').hidden;
+  click($('[data-add-payroll]'));
+  t('the form asks whether they still work here', Array.from(inForm('workingStatus').options).map(o => o.value).join(',') === ',Active,No longer active');
+  t('nothing about the roster is asked before somebody is named', !askedName() && !askedMarket());
+  t('somebody who left is offered, and marked', $$('#roster-list option').some(o => /Gwen Leftwell.*no longer active/.test(o.textContent)));
+  await typeWho('215001');
+  t('the roster answers for somebody working', inForm('workingStatus').value === 'Active' && !askedName());
+  await typeWho('215091');
+  t('an old badge of somebody re-badged is not gone', inForm('workingStatus').value === 'Active');
+  await typeWho('215090');
+  t('and for somebody who left', inForm('workingStatus').value === 'No longer active' && !askedName() &&
+    /no longer active/.test($('#task-associate-preview').textContent));
+  inForm('weekEnding').value = '2026-01-04';
+  let raised = await raise();
+  t('the issue says so', raised.saved && raised.saved.currentStatus === 'No longer active' && raised.saved.badge === '215090');
+  t('and is on the list, though they are archived', !!rowFor('Gwen Leftwell'));
+
+  click($('[data-add-payroll]'));
+  inForm('badge').value = '24';
+  inForm('badge').dispatchEvent(new w.Event('input', { bubbles: true }));
+  t('the form does not jump about under a half-typed number', !askedName());
+  await typeWho('9876543');
+  t('a number the roster does not know asks for a name and a market', askedName() && askedMarket() &&
+    inForm('workingStatus').value === 'No longer active' && /Not on the roster/.test($('#task-associate-preview').textContent));
+  inForm('weekEnding').value = '2026-01-04';
+  raised = await raise();
+  t('without a name it is refused in words', !raised.saved && /Type their full name/.test(raised.said) && !!$('[data-form="task"]'));
+  inForm('offName').value = 'Hope Awayfield';
+  inForm('market').value = 'Chicago';
+  raised = await raise();
+  t('with one it is saved', raised.saved && raised.saved.name === 'Hope Awayfield' && raised.saved.badge === '9876543' &&
+    raised.saved.market === 'Chicago' && /Hope Awayfield/.test(raised.saved.title));
+  t('and stays on the list', !!rowFor('Hope Awayfield') && rowFor('Hope Awayfield').querySelector('[data-working]').value === 'No longer active');
+
+  click($('[data-add-payroll]'));
+  await typeWho('Ivy Nobadge');
+  t('a name alone is enough', inForm('offName').value === 'Ivy Nobadge');
+  inForm('weekEnding').value = '2026-01-04';
+  raised = await raise();
+  t('and is kept as a name, not as a badge', raised.saved && raised.saved.name === 'Ivy Nobadge' && raised.saved.badge === '');
+  click($('[data-add-payroll]'));
+  await typeWho('Abel Munoz');
+  inForm('weekEnding').value = '2026-01-04';
+  raised = await raise();
+  t('a name two people share is not guessed at', !raised.saved && /More than one person/.test(raised.said));
+  click($('#suite-modal [data-close]'));
+
+  const pickWorking = v => { const el = $('#payroll-working'); el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); return settle(20); };
+  await pickWorking('inactive');
+  t('the list narrows to those who left', $$('.suite-table tbody tr').length === 3 && !!rowFor('Gwen Leftwell') && !!rowFor('Ivy Nobadge'));
+  t('and the address keeps it', /working=inactive/.test(w.location.search));
+  await pickWorking('all');
+  const abel = () => $$('.suite-table tbody tr').find(r => /Chase the missing OT run/.test(r.textContent)).querySelector('[data-working]');
+  t('an issue already raised reads Active', abel().value === 'Active');
+  const beforeMark = posts.length;
+  abel().value = 'No longer active';
+  abel().dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle(60);
+  const mark = posts.slice(beforeMark).find(p => p.url && p.url.indexOf('tasks=1') !== -1);
+  t('and can be marked once they leave', mark && mark.body.id === 'TK-1' && mark.body.currentStatus === 'No longer active' && abel().value === 'No longer active');
+  t('logged, without restarting the clock', mark && /Marked no longer active/.test(JSON.stringify(mark.body.statusHistory)) && !('updatedAt' in mark.body));
+  click($('[data-nav="tasks"]'));
+  await settle(30);
+  const leavers = ['Gwen Leftwell', 'Hope Awayfield', 'Ivy Nobadge'];
+  t('the Tasks page shows the same three, marked', leavers.every(n => rowFor(n) && /No longer active/.test(rowFor(n).textContent)));
+  // Taken off again, so the counts below are about the fixture.
+  for (const n of leavers) {
+    if (rowFor(n)) click(rowFor(n).querySelector('[data-del]'));
+    await settle(60);
+  }
+  click($('[data-nav="payroll"]'));
+  await settle(30);
+  t('removed ones leave the list', leavers.every(n => !rowFor(n)));
+
   t('unmatched counted', tile('Unmatched') === '1');
   t('and bannered', d.body.textContent.indexOf('could not be matched to an associate') !== -1);
 

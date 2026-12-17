@@ -430,19 +430,33 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('the week with a register is picked', $('#paid-week') && $('#paid-week').value === '2026-12-06');
   t('the register is named, with when it ran', /20062/.test(d.body.textContent) && /ran 12\/9 5:20 PM/.test(d.body.textContent));
   t('hours added after payroll are bannered', /Beeline hours submitted after payroll ran/.test(d.body.textContent));
-  t('the differences are listed, matches left out', !!rowFor('Cara Kim') && !!rowFor('Ida Moss') && !!rowFor('Dan Lopez') && !rowFor('Ava Reed'));
+  t('the differences are listed, matches left out', !!rowFor('Cara Kim') && !!rowFor('Dan Lopez') && !rowFor('Ava Reed'));
+  /* A resolved shortfall stayed in with the differences, so the list never got
+     shorter as it was worked. */
+  const showPaid = async v => { const el = $('#paid-kind'); el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); await settle(20); };
+  const paidTile = label => $$('.metric').find(m => m.querySelector('.metric-label').textContent.trim() === label);
+  t('one already resolved is not among them', !rowFor('Ida Moss'));
+  t('nor in the count of what is not paid, which says where they went', paidTile('In Beeline, not paid').querySelector('.metric-value').textContent.trim() === '0' &&
+    /0 hrs · 1 resolved/.test(paidTile('In Beeline, not paid').textContent));
+  await showPaid('notPaid');
+  t('nor under its own kind', !rowFor('Ida Moss'));
+  await showPaid('settled');
+  t('it has a place of its own', /Resolved \(1\)/.test($('#paid-kind').textContent) && !!rowFor('Ida Moss') && !rowFor('Cara Kim'));
   t('explained lines are left out of the differences', !rowFor('Eli Park'));
+  await showPaid('issues');
   t('somebody owed says it is an open task, with the way to resolve it', /Owed · open task/.test(rowFor('Cara Kim').textContent) &&
     !!rowFor('Cara Kim').querySelector('[data-owed="2026-12-06|e:9000003"]'));
+  await showPaid('settled');
   t('one settled by hand says who settled it and how', /Resolved by Ana Diaz/.test(rowFor('Ida Moss').textContent) &&
     /manual check/.test(rowFor('Ida Moss').textContent) && /Reopen/.test(rowFor('Ida Moss').textContent));
+  t('not paid shows no paid hours', /—/.test(rowFor('Ida Moss').children[2].textContent));
+  await showPaid('issues');
   t('the count of who is still owed, across weeks', /1 associate owed hours, across 1 week/.test(d.body.textContent));
   t('the branch summary is named, and the branch without one', /Branch summary for 20062/.test(d.body.textContent) &&
     !/none for/.test(d.body.textContent));
   t('explained ones are counted', $$('.metric').some(m => /Explained/.test(m.textContent) &&
     m.querySelector('.metric-value').textContent.trim() === '1' && /28 hrs by branch summary/.test(m.textContent)));
   t('after payroll is flagged on the row', !!rowFor('Cara Kim').querySelector('.cov-flag.bad') && !rowFor('Dan Lopez').querySelector('.cov-flag.bad'));
-  t('not paid shows no paid hours', /—/.test(rowFor('Ida Moss').children[2].textContent));
   t('GIG workers are left out to begin with, and said to be', !rowFor('Fern Holt') && /1 more for GIG workers/.test(d.body.textContent));
   const workers = async v => { const el = $('#paid-workers'); el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); await settle(20); };
   await workers('gig');
@@ -515,6 +529,16 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('it is resolved on the server, with the note', !!opost && opost.body.id === '2026-12-06|e:9000003' &&
     opost.body.resolved === true && opost.body.note === 'MCR 12/19, 8 h');
   t('and it leaves the queue', !owRow());
+  click($('[data-nav="payroll"]'));
+  await settle(20);
+  click($('[data-payroll-tab="paid"]'));
+  await settle(60);
+  await showPaid('issues');
+  t('and the differences on Paid vs Beeline', !rowFor('Cara Kim') && !!rowFor('Dan Lopez'));
+  t('the after-payroll warning goes with it', !/Beeline hours submitted after payroll ran/.test(d.body.textContent));
+  await showPaid('settled');
+  t('for Resolved, where it can be reopened', !!rowFor('Cara Kim') && /MCR 12\/19, 8 h/.test(rowFor('Cara Kim').textContent) &&
+    /Reopen/.test(rowFor('Cara Kim').textContent) && /Resolved \(2\)/.test($('#paid-kind').textContent));
 
   /* 2026-12-15: the weeks were asked for only when the tab was clicked, so a
      refresh or the link in the notice email said no hours had ever arrived. */

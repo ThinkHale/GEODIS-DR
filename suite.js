@@ -3147,12 +3147,15 @@
       var paidLines = state.payroll.filteredPaid || [];
       downloadCsvFile('Payroll_Paid_vs_Beeline_' + (state.payroll.paidWeek || '') + '_' + suffix,
         ['Week ending', 'Associate', 'Badge', 'EID', 'What', 'Paid hours', 'Beeline hours', 'Difference',
-          'After payroll', 'GIG', 'In Beeline', 'Payroll ran', 'Branch', 'Market', 'Matched by', 'Branch summary'],
+          'After payroll', 'GIG', 'In Beeline', 'Payroll ran', 'Branch', 'Market', 'Matched by', 'Branch summary',
+          'Owed status', 'Owed note'],
         paidLines.map(function (l) {
+          var it = owedItemOf(l);
           return [state.payroll.paidWeek, l.name || '', l.badge || '', l.eid || '', PayrollCore.REGISTER_KINDS[l.kind] || l.kind,
             l.kind === 'notPaid' ? '' : l.paid, l.kind === 'notBilled' ? '' : l.beeline, l.diff,
             l.addedAfterPayroll ? 'Yes' : 'No', l.gig ? 'Yes' : 'No', l.submittedAt || '', l.ranAt || '', l.branch || '', l.market || '',
-            l.via === 'name' ? 'Name' : l.via === 'eid' ? 'Employee Number' : '', l.because || ''];
+            l.via === 'name' ? 'Name' : l.via === 'eid' ? 'Employee Number' : '', l.because || '',
+            it ? owedLabel(it) : '', it ? it.note || '' : ''];
         }));
       state.shell.announcement = paidLines.length + ' filtered associates exported.';
     } else if (kind === 'hours') {
@@ -4608,7 +4611,30 @@
      only guess at: were hours put into Beeline after payroll had closed? The
      server does the matching (by Employee Number through CRM, by a unique name
      otherwise); this only shows it. */
+  /* The owed item behind a Paid vs Beeline line, if it has one. One found
+     before the employee number was known is filed by badge, so both are tried. */
+  function owedItemOf(l) {
+    if (l.kind !== 'unpaid' && l.kind !== 'notPaid') return null;
+    var week = state.payroll.paidWeek, ids = [PayrollCore.owedId(week, l)];
+    if (l.eid && l.badge) ids.push(PayrollCore.owedId(week, { badge: l.badge }));
+    var found = (state.payroll.owed || []).filter(function (it) { return ids.indexOf(it.id) !== -1; });
+    return found.filter(function (it) { return it.id === ids[0]; })[0] || found[0] || null;
+  }
+  /* Settled: marked resolved by somebody, or paid on a later check. The hours
+     still differ, so the line keeps its kind, but nobody has to look at it. It
+     goes back by itself if it is reopened or Beeline rises again. */
+  function owedSettled(l) {
+    var it = owedItemOf(l);
+    return !!it && (it.status === 'resolved' || it.status === 'corrected');
+  }
+  function owedLabel(it) {
+    return it.status === 'open' ? (it.gig ? 'Owed · GIG, not a task' : 'Owed · open task')
+      : it.status === 'corrected' ? 'Corrected on WE ' + PayrollCore.shortDay(it.correctedOn)
+      : it.status === 'resolved' ? 'Resolved' + (it.closedBy ? ' by ' + it.closedBy : '')
+      : 'Cleared';
+  }
   var PAID_KIND_NOTES = {
+    settled: 'Was owed, and has been marked resolved or was paid on a later check. Reopen one to put it back with the differences.',
     unpaid: 'Beeline has more hours than were paid. Marked "after payroll" when the Beeline row was submitted after the register ran.',
     notPaid: 'In Beeline, in a market these registers pay, and on none of them.',
     notBilled: 'A GEODIS associate who was paid but has no Beeline hours for the week.',
@@ -4646,15 +4672,24 @@
     var all = inScope.filter(function (l) {
       return pr.paidWorkers === 'all' || (pr.paidWorkers === 'gig') === !!l.gig;
     });
-    var count = function (k) { return all.filter(function (l) { return l.kind === k; }).length; };
-    var sumOf = function (k, f) { return Math.round(all.filter(function (l) { return l.kind === k; })
+    // Settled lines are counted as that and nothing else, in the tiles as in the list.
+    var settled = all.filter(owedSettled);
+    var kindOf = function (l) { return settled.indexOf(l) !== -1 ? 'settled' : l.kind; };
+    var settledNote = function (k) {
+      var n = settled.filter(function (l) { return l.kind === k; }).length;
+      return n ? ' · ' + n + ' resolved' : '';
+    };
+    var count = function (k) { return all.filter(function (l) { return kindOf(l) === k; }).length; };
+    var sumOf = function (k, f) { return Math.round(all.filter(function (l) { return kindOf(l) === k; })
       .reduce(function (a, l) { return a + f(l); }, 0) * 100) / 100; };
-    var after = all.filter(function (l) { return l.addedAfterPayroll; }).length;
+    var stillAfter = function (l) { return l.addedAfterPayroll && kindOf(l) !== 'settled'; };
+    var after = all.filter(stillAfter).length;
     var q = state.query.trim().toLowerCase();
     var lines = all.filter(function (l) {
-      if (pr.paidKind === 'issues' && (l.kind === 'match' || l.kind === 'explained')) return false;
-      if (pr.paidKind === 'after' && !l.addedAfterPayroll) return false;
-      if (pr.paidKind !== 'issues' && pr.paidKind !== 'after' && pr.paidKind !== 'all' && l.kind !== pr.paidKind) return false;
+      var k = kindOf(l);
+      if (pr.paidKind === 'issues' && (k === 'match' || k === 'explained' || k === 'settled')) return false;
+      if (pr.paidKind === 'after' && !stillAfter(l)) return false;
+      if (pr.paidKind !== 'issues' && pr.paidKind !== 'after' && pr.paidKind !== 'all' && k !== pr.paidKind) return false;
       if (q && searchText(profile(l.badge), [l.name, l.badge, l.eid, l.market, l.location, l.branch].join(' '))
           .toLowerCase().indexOf(q) === -1) return false;
       return true;
@@ -4675,8 +4710,6 @@
         ' explains differences by pay type, client and week' +
         (missing.length ? '; none for ' + esc(missing.join(', ')) : '') + '.'
       : 'No branch summary for this week yet. When the "Branch Summary" email arrives, differences it accounts for move to "Explained".';
-    var owedById = {};
-    (pr.owed || []).forEach(function (it) { owedById[it.id] = it; });
     var allOwed = (pr.owed || []).filter(function (it) { return it.status === 'open' && recordInMarket(it); });
     var openOwed = allOwed.filter(function (it) { return !it.gig; }), gigOwed = allOwed.length - openOwed.length;
     var owedWeeks = Array.from(new Set(openOwed.map(function (it) { return it.week; })));
@@ -4686,16 +4719,11 @@
       : 'Nobody is owed hours on any week with a register.';
     if (gigOwed) owedLine += ' <b>' + gigOwed + '</b> more for GIG workers, kept separate and not tasks.';
     var owedCell = function (l) {
-      if (l.kind !== 'unpaid' && l.kind !== 'notPaid') return '';
-      var it = owedById[PayrollCore.owedId(pr.paidWeek, l)];
+      var it = owedItemOf(l);
       if (!it) return '';
       var btn = mayEdit() ? ' <button type="button" class="suite-btn tiny" data-owed="' + esc(it.id) + '">' +
         (it.status === 'open' ? 'Mark resolved' : 'Reopen') + '</button>' : '';
-      var label = it.status === 'open' ? (it.gig ? 'Owed · GIG, not a task' : 'Owed · open task')
-        : it.status === 'corrected' ? 'Corrected on WE ' + PayrollCore.shortDay(it.correctedOn)
-        : it.status === 'resolved' ? 'Resolved' + (it.closedBy ? ' by ' + it.closedBy : '')
-        : 'Cleared';
-      return '<div class="sub"><span class="cov-flag' + (it.status === 'open' ? ' bad' : '') + '">' + esc(label) + '</span>' + btn +
+      return '<div class="sub"><span class="cov-flag' + (it.status === 'open' ? ' bad' : '') + '">' + esc(owedLabel(it)) + '</span>' + btn +
         (it.note ? '<div class="sub">' + esc(it.note) + '</div>' : '') + '</div>';
     };
 
@@ -4707,8 +4735,8 @@
       '</span><span>' + sumLine + '</span><span>' + owedLine + '</span></div></section>' +
       '<div class="metric-strip">' +
       metric('Beeline above paid', count('unpaid'), signed(sumOf('unpaid', function (l) { return l.diff; })) + ' hrs · ' +
-        after + ' after payroll', count('unpaid') ? 'orange' : 'green') +
-      metric('In Beeline, not paid', count('notPaid'), sumOf('notPaid', function (l) { return l.beeline; }) + ' hrs',
+        after + ' after payroll' + settledNote('unpaid'), count('unpaid') ? 'orange' : 'green') +
+      metric('In Beeline, not paid', count('notPaid'), sumOf('notPaid', function (l) { return l.beeline; }) + ' hrs' + settledNote('notPaid'),
         count('notPaid') ? 'orange' : 'green') +
       metric('Paid, not in Beeline', count('notBilled'), sumOf('notBilled', function (l) { return l.paid; }) + ' hrs') +
       metric('Paid above Beeline', count('overpaid'), sumOf('overpaid', function (l) { return -l.diff; }) + ' hrs') +
@@ -4720,7 +4748,8 @@
       '<section class="suite-panel"><div class="suite-panel-head"><h2>Paid vs Beeline</h2></div>' +
       '<div class="filter-row payroll-filter-row"><label class="filter-control filter-search"><span>Search</span>' +
       '<input class="suite-input" id="suite-search" value="' + esc(state.query) + '" placeholder="Associate, badge, EID or site…"></label>' +
-      attendanceSelect('paid-kind', 'Show', pr.paidKind, [['issues', 'Differences not explained'], ['after', 'Added after payroll']]
+      attendanceSelect('paid-kind', 'Show', pr.paidKind, [['issues', 'Differences not explained'], ['after', 'Added after payroll'],
+          ['settled', 'Resolved (' + settled.length + ')']]
         .concat(Object.keys(PayrollCore.REGISTER_KINDS).map(function (k) { return [k, PayrollCore.REGISTER_KINDS[k]]; }))
         .concat([['all', 'Everyone']])) +
       attendanceSelect('paid-workers', 'Workers', pr.paidWorkers, [['regular', 'All but GIG (' + (inScope.length - gigCount) + ')'],
@@ -4731,16 +4760,17 @@
         '<th>Associate</th><th>What</th><th>Paid</th><th>Beeline</th><th>Difference</th><th>In Beeline</th><th>Branch</th></tr></thead><tbody>' +
         lines.slice(0, MAX_ROWS).map(function (l) {
           var p = profile(l.badge);
-          var bad = l.kind === 'unpaid' || l.kind === 'notPaid';
-          var good = l.kind === 'match' || l.kind === 'explained';
-          return '<tr class="' + (l.addedAfterPayroll ? 'cov-row bad' : '') + '"><td>' +
+          var k = kindOf(l);
+          var bad = k === 'unpaid' || k === 'notPaid';
+          var good = k === 'match' || k === 'explained' || k === 'settled';
+          return '<tr class="' + (stillAfter(l) ? 'cov-row bad' : '') + '"><td>' +
             (p ? '<div class="name link" data-profile="' + esc(p.badge) + '">' + esc(p.name) + '</div>'
                : '<div class="name">' + esc(l.name || l.badge || l.eid) + '</div>') +
             '<div class="sub">' + esc([l.badge ? 'badge ' + l.badge : '', l.eid ? 'EID ' + l.eid : ''].filter(Boolean).join(' · ')) +
             (l.via === 'name' ? ' · matched by name' : '') + '</div></td>' +
             '<td><span class="cov-status ' + (bad ? 'bad' : good ? '' : 'warn') + '">' +
             esc(PayrollCore.REGISTER_KINDS[l.kind] || l.kind) + '</span>' +
-            (l.addedAfterPayroll ? '<span class="cov-flag bad">after payroll</span>' : '') +
+            (l.addedAfterPayroll ? '<span class="cov-flag' + (stillAfter(l) ? ' bad' : '') + '">after payroll</span>' : '') +
             (l.because ? '<div class="sub">' + esc(l.because) + '</div>' : '') + owedCell(l) + '</td>' +
             '<td>' + (l.kind === 'notPaid' ? '—' : esc(l.paid)) + '</td>' +
             '<td>' + (l.kind === 'notBilled' ? '—' : esc(l.beeline)) + '</td>' +

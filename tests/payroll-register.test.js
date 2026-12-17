@@ -269,6 +269,27 @@ console.log('— gig workers the CRM does not list yet —');
   t('nor is one of two namesakes', of(out, 'G1').kind === 'notPaid');
 }
 
+console.log('— GIG workers, kept separate —');
+{
+  const gig = P.gigBadgesOf([['Assignment ID', 'Contractor Name', 'Job Title'], ['G1', 'Holt, Fern', 'Material Handler - GIG'], ['R1', 'Reed, Ava', 'Material Handler']]);
+  t('GIG is read from the Beeline job title', gig.size === 1 && gig.has('G1'));
+  t('a sheet with no job title does not say', P.gigBadgesOf([['Assignment ID', 'Contractor Name'], ['G1', 'Holt, Fern']]) === null);
+  const input = { registers: [{ branch: '20062', ranAt: '2026-12-16T21:08', rows: [{ eid: 'E1', name: 'HOLT, FERN', hours: 10 }, { eid: 'E2', name: 'REED, AVA', hours: 30 }] }],
+    beeRows: [{ badge: 'G1', name: 'Fern Holt', hours: 20, market: 'Chicago', submittedAt: '2026-12-16T12:35' },
+      { badge: 'R1', name: 'Ava Reed', hours: 38, market: 'Chicago', submittedAt: '2026-12-16T12:35' }],
+    eidOfBadge: b => ({ G1: 'E1', R1: 'E2' })[b], personOfEid: e => ({ badge: e === 'E1' ? 'G1' : 'R1' }) };
+  const out = P.reconcileRegisters(Object.assign({ isGig: b => gig.has(b) }, input));
+  const doc = P.updateOwed({}, '2026-12-13', out, '2026-12-17T13:00:00Z').doc;
+  const item = (d, e) => d.items.filter(i => i.eid === e)[0];
+  t('the line and the owed item both say so', out.lines.filter(l => l.eid === 'E1')[0].gig === true && item(doc, 'E1').gig === true && item(doc, 'E2').gig === false);
+  const later = P.updateOwed(doc, '2026-12-13', P.reconcileRegisters(input), '2026-12-18T13:00:00Z').doc;
+  t('a comparison that cannot tell leaves it as it was', item(later, 'E1').gig === true);
+  const mail = P.addGigNotice(P.owedNoticeOf([item(doc, 'E2')]), [item(doc, 'E1')]);
+  t('the email totals only the others', /1 associate, 8 hrs/.test(mail.subject));
+  t('and lists GIG workers under their own heading', /GIG workers, kept separate: 1 associate, 10 hrs/.test(mail.text) && /Fern Holt/.test(mail.text) && /<table[\s\S]*Fern Holt[\s\S]*<\/table>$/.test(mail.html));
+  t('with no GIG worker owed it is unchanged', P.addGigNotice(mail, []) === mail);
+}
+
 console.log('— the morning email —');
 {
   const owed = P.owedNoticeOf([{ id: 'a', week: '2026-12-13', eid: 'E1', name: 'Ava Reed', kind: 'unpaid', paid: 30, beeline: 38, owed: 8 }]);

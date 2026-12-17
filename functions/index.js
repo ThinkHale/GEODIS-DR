@@ -2153,9 +2153,13 @@ async function handleTimesheets(req, res) {
   const alerts = recorded.filter(c => inPayrollMarkets(c) && !covered(c));
   if (recorded.length) await updateOpenHourChanges(recorded, []);
   // Owed items go into one email each: the first morning after they are found.
-  const toTell = (Array.isArray(owedDoc.items) ? owedDoc.items : []).filter(it => it.status === 'open' && !it.notifiedAt);
-  if (toTell.length) {
-    const told = new Set(toTell.map(it => it.id));
+  const untold = (Array.isArray(owedDoc.items) ? owedDoc.items : []).filter(it => it.status === 'open' && !it.notifiedAt);
+  const toTell = untold.filter(it => !it.gig);
+  // GIG workers are listed at the end of an email that is going anyway; on
+  // their own they wait for the next one.
+  const gigToTell = toTell.length || alerts.length ? untold.filter(it => it.gig) : [];
+  if (toTell.length || gigToTell.length) {
+    const told = new Set(toTell.concat(gigToTell).map(it => it.id));
     owedDoc.items = owedDoc.items.map(it => told.has(it.id) ? Object.assign({}, it, { notifiedAt: takenAt }) : it);
     await saveOwed(owedDoc);
   }
@@ -2170,9 +2174,10 @@ async function handleTimesheets(req, res) {
   res.status(200).json({
     ok: true, takenAt: takenAt, rows: parsed.rows.length, unmatched: unmatched,
     weeks: weeks, changes: alerts.length + toTell.length, hourChanges: recorded.length, owed: toTell.length,
-    notice: Payroll.combineNotices(
+    gigOwed: gigToTell.length,
+    notice: Payroll.addGigNotice(Payroll.combineNotices(
       Payroll.owedNoticeOf(toTell, { link: NOTES_ORIGIN + '/?view=payroll&tab=paid' }),
-      Payroll.noticeOf(alerts, { link: NOTES_ORIGIN + '/?view=payroll&tab=hours' })),
+      Payroll.noticeOf(alerts, { link: NOTES_ORIGIN + '/?view=payroll&tab=hours' })), gigToTell),
     warnings: warnings
   });
 }
@@ -2244,6 +2249,18 @@ async function summariesOfWeek(week) {
   }
   return out.sort((a, b) => String(a.branch).localeCompare(String(b.branch)));
 }
+/* Which badges are GIG, from the stored Beeline export; null when it cannot say. */
+async function gigBadges() {
+  try {
+    const buf = await readRawFile('beeline');
+    if (!buf) return null;
+    const wb = XLSX.read(buf, { type: 'buffer' });
+    return Payroll.gigBadgesOf(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' }));
+  } catch (err) {
+    console.warn('The Beeline export could not be read for GIG workers: ' + (err && err.message || err));
+    return null;
+  }
+}
 async function registerComparison(week, registers, cache) {
   cache = cache || {};
   const summaries = await summariesOfWeek(week);
@@ -2253,6 +2270,8 @@ async function registerComparison(week, registers, cache) {
   const beeRows = latest && Array.isArray(latest.rows) ? latest.rows : [];
   const crm = cache.crm || (cache.crm = await crmPeopleByEid());
   const snapshot = cache.snapshot || (cache.snapshot = await readJsonFile(SNAPSHOT_PATH));
+  if (cache.gig === undefined) cache.gig = await gigBadges();
+  const gig = cache.gig;
   const marketOfBadge = new Map();
   (Array.isArray(snapshot.records) ? snapshot.records : []).forEach(r => {
     if (r && r.badge && r.market) marketOfBadge.set(String(r.badge), r.market);
@@ -2261,6 +2280,7 @@ async function registerComparison(week, registers, cache) {
     registers: registers,
     beeRows: beeRows,
     summaries: summaries,
+    isGig: gig ? badge => gig.has(badge) : undefined,
     eidOfBadge: badge => crm.eidOfBadge.get(String(badge)) || '',
     personOfEid: eid => {
       const p = crm.byEid.get(String(eid));

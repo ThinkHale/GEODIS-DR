@@ -76,6 +76,7 @@ const registerWeek = {
   lines: [
     { kind: 'unpaid', name: 'Cara Kim', badge: '777003', eid: '9000003', paid: 30, beeline: 38, diff: 8,
       submittedAt: '2026-12-10T14:12', ranAt: '2026-12-09T17:20', addedAfterPayroll: true, branch: '20062', market: 'Chicago', via: 'eid' },
+    { kind: 'unpaid', name: 'Fern Holt', badge: '777007', eid: '9000007', paid: 10, beeline: 20, diff: 10, gig: true, branch: '20062', market: 'Chicago', via: 'eid' },
     { kind: 'notPaid', name: 'Ida Moss', badge: '777009', eid: '', paid: 0, beeline: 24, diff: 24, branch: '', market: 'Chicago' },
     { kind: 'overpaid', name: 'Dan Lopez', badge: '777004', eid: '9000004', paid: 48, beeline: 40, diff: -8, branch: '20062', market: 'Chicago', via: 'eid' },
     { kind: 'match', name: 'Ava Reed', badge: '777001', eid: '9000001', paid: 40, beeline: 40, diff: 0, branch: '20062', market: 'Chicago', via: 'eid' },
@@ -91,7 +92,9 @@ let owedItems = [
     firstSeen: '2026-12-10T13:00:00Z', submittedAt: '2026-12-10T14:12' },
   { id: '2026-12-06|b:777009', week: '2026-12-06', eid: '', badge: '777009', name: 'Ida Moss', market: 'Chicago',
     kind: 'notPaid', paid: 0, beeline: 24, owed: 24, status: 'resolved', closedBy: 'Ana Diaz', note: 'Paid on a manual check 12/12',
-    firstSeen: '2026-12-10T13:00:00Z' }
+    firstSeen: '2026-12-10T13:00:00Z' },
+  { id: '2026-12-06|e:9000007', week: '2026-12-06', eid: '9000007', badge: '777007', name: 'Fern Holt', market: 'Chicago',
+    branch: '20062', kind: 'unpaid', paid: 10, beeline: 20, owed: 10, gig: true, status: 'open', firstSeen: '2026-12-10T13:00:00Z' }
 ];
 const dom = new JSDOM(`<!doctype html><html><body class="suite-active">
  <div id="suite-root"></div><header>h</header><main id="recon-main"><div id="tbody">R</div></main></body></html>`,
@@ -187,6 +190,9 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   const pickSource = v => { const el = $('#payroll-source'); el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); return settle(20); };
   await pickSource('owed');
   t('the list narrows to one source', $$('.suite-table tbody tr').length === 1 && !!rowFor('Cara Kim'));
+  t('a GIG worker is in none of those', !rowFor('Fern Holt') && /Anywhere but GIG \(5\)/.test($('#payroll-source').textContent));
+  await pickSource('gig');
+  t('but in a bucket of their own', $$('.suite-table tbody tr').length === 1 && !!rowFor('Fern Holt') && !!rowFor('Fern Holt').querySelector('[data-owed]'));
   await pickSource('all');
   click($('[data-add-payroll]'));
   t('a payroll issue can be raised from here, already that kind', $('[data-form="task"] [name="kind"]').value === 'payroll' &&
@@ -340,6 +346,13 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
     m.querySelector('.metric-value').textContent.trim() === '1' && /28 hrs by branch summary/.test(m.textContent)));
   t('after payroll is flagged on the row', !!rowFor('Cara Kim').querySelector('.cov-flag.bad') && !rowFor('Dan Lopez').querySelector('.cov-flag.bad'));
   t('not paid shows no paid hours', /—/.test(rowFor('Ida Moss').children[2].textContent));
+  t('GIG workers are left out to begin with, and said to be', !rowFor('Fern Holt') && /1 more for GIG workers/.test(d.body.textContent));
+  const workers = async v => { const el = $('#paid-workers'); el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); await settle(20); };
+  await workers('gig');
+  t('GIG only shows them alone', !!rowFor('Fern Holt') && !rowFor('Cara Kim'));
+  await workers('all');
+  t('Both shows everyone', !!rowFor('Fern Holt') && !!rowFor('Cara Kim'));
+  await workers('regular');
   const kind = $('#paid-kind');
   kind.value = 'after';
   kind.dispatchEvent(new w.Event('change', { bubbles: true }));
@@ -391,6 +404,7 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   const owRow = () => $$('tbody tr').filter(r => /Owed 8 hrs · Cara Kim · week ending 2026-12-06/.test(r.textContent))[0];
   t('Cara is a task, saying why', !!owRow() && /added to Beeline after payroll ran/.test(owRow().textContent));
   t('one already resolved is not', !$$('tbody tr').some(r => /Ida Moss/.test(r.textContent)));
+  t('a GIG worker owed hours is not a task', !$$('tbody tr').some(r => /Fern Holt/.test(r.textContent)));
   t('the queue can be narrowed to them', $$('option').some(o => o.value === 'owed' && /From Paid vs Beeline/.test(o.textContent)));
   const nOwed = posts.length;
   click(owRow().querySelector('[data-owed]'));

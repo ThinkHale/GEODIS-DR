@@ -718,6 +718,13 @@ Each item:
 - shows on **Payroll › Paid vs Beeline** beside its line, with a *Mark
   resolved* button. The tab also counts who is still owed across all weeks.
 
+**GIG workers are kept separate** until it is known whether their pay runs only
+through these registers. They are told by Beeline's Job Title ("Material
+Handler - GIG"). Their items are not tasks and are not in the owed total; the
+email lists them under a heading of their own, and only when it is going out
+anyway. On Payroll they are under *Raised from › GIG workers* and *Workers ›
+GIG only*.
+
 It closes in one of three ways:
 - **Corrected.** A later week's Branch Summary has a line for that person,
   for that week, for GEODIS hours worked (an MCR or PBA). If those hours cover

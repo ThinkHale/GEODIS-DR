@@ -167,7 +167,7 @@
       periodsRequested: false,
       // Paid vs Beeline: the weekly payroll registers. paidRequested stops a
       // render loop from asking twice; null weeks means not asked yet.
-      paidWeeks: null, paidWeek: '', paid: null, paidLoading: false, paidKind: 'issues', paidRequested: false,
+      paidWeeks: null, paidWeek: '', paid: null, paidLoading: false, paidKind: 'issues', paidWorkers: 'regular', paidRequested: false,
       // Completed discrepancies are hidden until asked for: "Anything still open".
       discrepancyStatus: 'open', discrepancyLocation: 'all', issueSource: 'all', missingDate: false,
       afterCloseOnly: false, review: 'all',
@@ -222,7 +222,9 @@
     ['discrepancies', 'Discrepancy form'],
     ['hand', 'Raised by hand'],
     ['owed', 'Paid vs Beeline'],
-    ['hourChanges', 'Beeline hours']
+    ['hourChanges', 'Beeline hours'],
+    /* A bucket of its own, in none of the others' counts: see gigOwedTasks(). */
+    ['gig', 'GIG workers, kept separate']
   ];
   /* `site` used to mean four different things -- an On-Premise location, an
      attendance location, a Beeline work site and a payroll location -- so a
@@ -3111,11 +3113,11 @@
       var paidLines = state.payroll.filteredPaid || [];
       downloadCsvFile('Payroll_Paid_vs_Beeline_' + (state.payroll.paidWeek || '') + '_' + suffix,
         ['Week ending', 'Associate', 'Badge', 'EID', 'What', 'Paid hours', 'Beeline hours', 'Difference',
-          'After payroll', 'In Beeline', 'Payroll ran', 'Branch', 'Market', 'Matched by', 'Branch summary'],
+          'After payroll', 'GIG', 'In Beeline', 'Payroll ran', 'Branch', 'Market', 'Matched by', 'Branch summary'],
         paidLines.map(function (l) {
           return [state.payroll.paidWeek, l.name || '', l.badge || '', l.eid || '', PayrollCore.REGISTER_KINDS[l.kind] || l.kind,
             l.kind === 'notPaid' ? '' : l.paid, l.kind === 'notBilled' ? '' : l.beeline, l.diff,
-            l.addedAfterPayroll ? 'Yes' : 'No', l.submittedAt || '', l.ranAt || '', l.branch || '', l.market || '',
+            l.addedAfterPayroll ? 'Yes' : 'No', l.gig ? 'Yes' : 'No', l.submittedAt || '', l.ranAt || '', l.branch || '', l.market || '',
             l.via === 'name' ? 'Name' : l.via === 'eid' ? 'Employee Number' : '', l.because || ''];
         }));
       state.shell.announcement = paidLines.length + ' filtered associates exported.';
@@ -3809,7 +3811,10 @@
           'Check it against what was paid, then mark it reviewed on Payroll › Beeline hours.';
       },
       statusLabelOf: function () { return 'Needs review'; }
-    })).concat(TasksCore.fromRecords(owedRecords(), {
+    })).concat(owedTasks(owedRecords().filter(function (r) { return !r.gig; })));
+  }
+  function owedTasks(records) {
+    return TasksCore.fromRecords(records, {
       /* Paid short for a week payroll has closed. Closed by a later Branch
          Summary that pays it, or by marking it resolved. */
       kind: 'payroll', sourceKind: 'owed', source: 'Paid vs Beeline',
@@ -3825,7 +3830,13 @@
           'A later Branch Summary that pays these hours closes it; otherwise mark it resolved once it is paid.';
       },
       statusLabelOf: function () { return 'Owed'; }
-    }));
+    });
+  }
+  /* GIG workers owed hours. Whether their pay also runs outside the payroll
+     registers is not settled, so until it is they are not tasks and count
+     toward nothing: they are listed on Payroll when asked for. */
+  function gigOwedTasks() {
+    return owedTasks(owedRecords().filter(function (r) { return r.gig; })).filter(recordInMarket);
   }
   /* Open owed items in the shape a derived task is built from. Their Beeline
      submitted time is renamed for the same reason as an hour change's: the
@@ -3835,7 +3846,7 @@
       return { id: it.id, badge: it.badge || '', name: it.name || '', eid: it.eid || '', market: it.market || '',
         location: it.location || '', branch: it.branch || '', weekEnding: it.week, kind: it.kind,
         addedAfterPayroll: !!it.addedAfterPayroll, paid: it.paid, beeline: it.beeline, owed: it.owed,
-        note: it.note || '', status: 'Owed', createdAt: it.firstSeen || '', updatedAt: it.firstSeen || '' };
+        gig: !!it.gig, note: it.note || '', status: 'Owed', createdAt: it.firstSeen || '', updatedAt: it.firstSeen || '' };
     });
   }
   /* The open hour changes in the shape a derived task is built from. The time
@@ -4278,8 +4289,12 @@
         .toLowerCase().indexOf(q) !== -1;
     }).map(function (t) { return payrollRow(t, t.derived ? 'watched' : 'task'); });
 
+    var gigRows = gigOwedTasks().filter(function (t) {
+      return !q || searchText(t.badge ? profile(t.badge) : null, t.title + ' ' + t.name + ' ' + t.badge + ' ' + t.location)
+        .toLowerCase().indexOf(q) !== -1;
+    }).map(function (t) { return Object.assign(payrollRow(t, 'watched'), { source: 'gig' }); });
     var everything = scoped.concat(taskRows);
-    var inSource = everything.filter(function (row) {
+    var inSource = state.payroll.issueSource === 'gig' ? gigRows : everything.filter(function (row) {
       return state.payroll.issueSource === 'all' || row.source === state.payroll.issueSource;
     });
     var beforeStatus = inSource.filter(function (row) {
@@ -4333,8 +4348,8 @@
       '<label class="filter-control"><span>Status</span>' +
       '<select class="suite-select" id="payroll-status">' + payrollStatusOptions(beforeStatus) + '</select></label>' +
       attendanceSelect('payroll-source', 'Raised from', state.payroll.issueSource,
-        [['all', 'Anywhere (' + everything.length + ')']].concat(PAYROLL_SOURCES.map(function (x) {
-          return [x[0], x[1] + ' (' + everything.filter(function (row) { return row.source === x[0]; }).length + ')'];
+        [['all', (gigRows.length ? 'Anywhere but GIG (' : 'Anywhere (') + everything.length + ')']].concat(PAYROLL_SOURCES.map(function (x) {
+          return [x[0], x[1] + ' (' + (x[0] === 'gig' ? gigRows : everything.filter(function (row) { return row.source === x[0]; })).length + ')'];
         }))) +
       attendanceSelect('payroll-location', 'Site', state.payroll.discrepancyLocation,
         [['all', 'All sites']].concat(payrollLocations.map(function (location) { return [location, location]; }))) +
@@ -4374,7 +4389,7 @@
          repeat them; what it adds is the kind of issue and whatever was typed. */
       '<td class="detail-cell">' +
       (task ? '<div class="name detail-text">' + esc(row.heading || 'Raised by hand') + '</div>' +
-        '<div class="sub">' + (watched ? 'From ' + esc(row.rec.source) : 'Raised by hand') + '</div>' : '') +
+        '<div class="sub">' + (watched ? 'From ' + esc(row.rec.source) + (row.source === 'gig' ? ' · GIG' : '') : 'Raised by hand') + '</div>' : '') +
       (detailText(row.detail, task ? 'sub' : '') ||
         (task ? '' : '<span class="sub">&mdash;</span>')) + '</td>' +
       '<td>' + (watched ? derivedTaskStatus(row.rec, true) : pipelineSelect(row.rec, row.pipeline, row.collection)) +
@@ -4551,7 +4566,13 @@
     /* The header's market picker scopes this tab like every other: the counts,
        the table and the export all read from the lines in the chosen market.
        A line whose market cannot be resolved stays visible (recordInMarket). */
-    var all = (d.lines || []).filter(recordInMarket);
+    var inScope = (d.lines || []).filter(recordInMarket);
+    /* GIG workers are a bucket of their own until it is known whether their pay
+       runs only through these registers. Everything below counts one bucket. */
+    var gigCount = inScope.filter(function (l) { return l.gig; }).length;
+    var all = inScope.filter(function (l) {
+      return pr.paidWorkers === 'all' || (pr.paidWorkers === 'gig') === !!l.gig;
+    });
     var count = function (k) { return all.filter(function (l) { return l.kind === k; }).length; };
     var sumOf = function (k, f) { return Math.round(all.filter(function (l) { return l.kind === k; })
       .reduce(function (a, l) { return a + f(l); }, 0) * 100) / 100; };
@@ -4583,19 +4604,21 @@
       : 'No branch summary for this week yet. When the "Branch Summary" email arrives, differences it accounts for move to "Explained".';
     var owedById = {};
     (pr.owed || []).forEach(function (it) { owedById[it.id] = it; });
-    var openOwed = (pr.owed || []).filter(function (it) { return it.status === 'open' && recordInMarket(it); });
+    var allOwed = (pr.owed || []).filter(function (it) { return it.status === 'open' && recordInMarket(it); });
+    var openOwed = allOwed.filter(function (it) { return !it.gig; }), gigOwed = allOwed.length - openOwed.length;
     var owedWeeks = Array.from(new Set(openOwed.map(function (it) { return it.week; })));
     var owedLine = openOwed.length
       ? '<b>' + openOwed.length + '</b> associate' + (openOwed.length === 1 ? '' : 's') + ' owed hours, across ' +
         owedWeeks.length + ' week' + (owedWeeks.length === 1 ? '' : 's') + ', each an open task until it is paid or marked resolved.'
       : 'Nobody is owed hours on any week with a register.';
+    if (gigOwed) owedLine += ' <b>' + gigOwed + '</b> more for GIG workers, kept separate and not tasks.';
     var owedCell = function (l) {
       if (l.kind !== 'unpaid' && l.kind !== 'notPaid') return '';
       var it = owedById[PayrollCore.owedId(pr.paidWeek, l)];
       if (!it) return '';
       var btn = mayEdit() ? ' <button type="button" class="suite-btn tiny" data-owed="' + esc(it.id) + '">' +
         (it.status === 'open' ? 'Mark resolved' : 'Reopen') + '</button>' : '';
-      var label = it.status === 'open' ? 'Owed · open task'
+      var label = it.status === 'open' ? (it.gig ? 'Owed · GIG, not a task' : 'Owed · open task')
         : it.status === 'corrected' ? 'Corrected on WE ' + PayrollCore.shortDay(it.correctedOn)
         : it.status === 'resolved' ? 'Resolved' + (it.closedBy ? ' by ' + it.closedBy : '')
         : 'Cleared';
@@ -4627,6 +4650,8 @@
       attendanceSelect('paid-kind', 'Show', pr.paidKind, [['issues', 'Differences not explained'], ['after', 'Added after payroll']]
         .concat(Object.keys(PayrollCore.REGISTER_KINDS).map(function (k) { return [k, PayrollCore.REGISTER_KINDS[k]]; }))
         .concat([['all', 'Everyone']])) +
+      attendanceSelect('paid-workers', 'Workers', pr.paidWorkers, [['regular', 'All but GIG (' + (inScope.length - gigCount) + ')'],
+        ['gig', 'GIG only (' + gigCount + ')'], ['all', 'Both (' + inScope.length + ')']]) +
       '<button type="button" class="suite-btn" data-payroll-export="paid">Export filtered</button></div>' +
       (PAID_KIND_NOTES[pr.paidKind] ? '<p class="sub" style="margin:0 0 10px">' + esc(PAID_KIND_NOTES[pr.paidKind]) + '</p>' : '') +
       (lines.length ? '<div class="suite-table-wrap"><table class="suite-table"><thead><tr>' +
@@ -8801,6 +8826,7 @@
     }
     if (e.target.id === 'payroll-week') { openPayrollWeek(e.target.value); return; }
     if (e.target.id === 'paid-week') { openPaidWeek(e.target.value); return; }
+    if (e.target.id === 'paid-workers') { state.payroll.paidWorkers = e.target.value; render(); return; }
     if (e.target.id === 'paid-kind') { state.payroll.paidKind = e.target.value; render(); return; }
     if (e.target.id === 'review-date') {
       var date = e.target.value;

@@ -449,6 +449,21 @@ console.log('— through the endpoint, day by day —');
     t('Ava is an open owed item, marked as told', owed.length === 1 && owed[0].status === 'open' && !!owed[0].notifiedAt);
     r = await post(four(42.5, '12/3/2026 2:12:00 PM', 41), '2026-12-04T13:00:00Z');
     t('she is told about once', r.body.changes === 0 && r.body.owed === 0 && r.body.notice === null);
+
+    // Dee turns out to be GIG, and is short too.
+    const gigBook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(gigBook, XLSX.utils.aoa_to_sheet(BEE4.map((x, i) =>
+      x.concat(i === 0 ? 'Job Title' : x[2] === '215010' ? 'Material Handler - GIG' : 'Material Handler'))), 'Sheet1');
+    files['raw/beeline-latest.xlsx'] = XLSX.write(gigBook, { type: 'buffer', bookType: 'xlsx' });
+    const dee = (ben, hours) => { const a = four(42.5, '12/3/2026 2:12:00 PM', ben);
+      a[3] = ts('Dee', 'Fox', hours, '6/1/2026', '11/29/2026', '12/4/2026 9:00:00 AM', 'DFox1111', ROMEO); return a; };
+    const item = b => JSON.parse(files['payroll/owed.json']).items.filter(i => i.badge === b)[0];
+    r = await post(dee(41, 46), '2026-12-05T13:00:00Z');
+    t('a GIG worker owed hours does not send an email alone', r.body.changes === 0 && r.body.notice === null);
+    t('but is kept, marked GIG and not yet told', item('215010').gig === true && item('215010').status === 'open' && !item('215010').notifiedAt);
+    r = await post(dee(44, 46), '2026-12-06T13:00:00Z');
+    t('with somebody else owed, the total is theirs', r.body.owed === 1 && /1 associate, 3 hrs/.test(r.body.notice.subject));
+    t('and the GIG worker is listed apart', r.body.gigOwed === 1 && /GIG workers, kept separate: 1 associate, 6 hrs[\s\S]*Dee Fox/.test(r.body.notice.text) && !!item('215010').notifiedAt);
   }
 
   r = mkRes();

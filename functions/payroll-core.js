@@ -468,6 +468,25 @@
     });
     return index;
   }
+  /* The GIG assignments in that export, by its Job Title ("Material Handler -
+     GIG"). On 2026-12-17 the title agreed with the CRM's own GIG accounts for
+     126 of the 127 Chicago badges in both. null when the sheet cannot say, so
+     a caller does not take "unknown" for "not GIG". */
+  function gigBadgesOf(aoa) {
+    aoa = Array.isArray(aoa) ? aoa : [];
+    for (var i = 0; i < Math.min(aoa.length, 15); i++) {
+      var head = aoa[i] || [], badge = -1, title = -1;
+      for (var c = 0; c < head.length; c++) {
+        if (badge === -1 && headerIs(head[c], /^assignment\s*id$/i)) badge = c;
+        if (title === -1 && headerIs(head[c], /^job\s*title$/i)) title = c;
+      }
+      if (badge === -1) continue;
+      if (title === -1) return null;
+      return new Set(aoa.slice(i + 1).filter(function (r) { return r && /\bgig\b/i.test(String(r[title] || '')); })
+        .map(function (r) { return String(r[badge] == null ? '' : r[badge]).trim().replace(/\.0+$/, ''); }).filter(Boolean));
+    }
+    return null;
+  }
   /* A row with a Kronos id is found by it. One without -- the report as Beeline
      sends it now -- is found by name, and only taken when the start date or
      the building agrees too: a name alone is not enough across the program. */
@@ -853,6 +872,7 @@
        beeRows:   the week's latest Beeline pull, [{ badge, name, hours, market, submittedAt, location, key }],
        eidOfBadge(badge) -> employee number or '',
        personOfEid(eid)  -> { badge, market, name } or null   (CRM: is this a GEODIS associate?)
+       isGig(badge)      -> true for a GIG assignment; left out when that is not known
      }
 
      Each person lands in one of:
@@ -922,6 +942,8 @@
       b.hours = round2(b.hours + Number(r.hours || 0));
       if (String(r.submittedAt || '') > b.submittedAt) b.submittedAt = String(r.submittedAt);
       if (!b.badge && r.badge) b.badge = r.badge;
+      // GIG only when every assignment that carries their hours is.
+      if (input.isGig) b.gig = b.gig !== false && !!input.isGig(String(r.badge || ''));
     });
 
     /* The markets these registers pay: wherever the people their employee
@@ -1023,7 +1045,8 @@
       var who = personOfEid(p.eid);
       if (!who) { otherClients++; return; }
       lines.push(explain(line(p.hours <= FLAG_OVER_HOURS ? 'match' : 'notBilled', { eid: p.eid, badge: who.badge || '', name: who.name || p.name,
-        market: who.market || '', location: '', hours: 0, submittedAt: '' }, p, round2(-p.hours), 'eid', false),
+        market: who.market || '', location: '', hours: 0, submittedAt: '',
+        gig: input.isGig ? !!input.isGig(String(who.badge || '')) : undefined }, p, round2(-p.hours), 'eid', false),
         breakdowns.get(p.eid)));
     });
 
@@ -1091,6 +1114,7 @@
       addedAfterPayroll: !!addedAfterPayroll
     };
     if (via) out.via = via;
+    if (b.gig !== undefined) out.gig = b.gig;
     return out;
   }
   /* ---------- what is owed ----------
@@ -1153,6 +1177,8 @@
       var fresh = { week: week, eid: l.eid || '', badge: l.badge || '', name: l.name || '', market: l.market || '',
         location: l.location || '', branch: l.branch || '', kind: l.kind, paid: l.paid, beeline: l.beeline, owed: owed,
         addedAfterPayroll: !!l.addedAfterPayroll, submittedAt: l.submittedAt || '', lastSeen: now };
+      // Not known this time: what the item already says stands.
+      if (l.gig !== undefined) fresh.gig = l.gig;
       var i = index.get(id);
       if (i === undefined) {
         var it = Object.assign({ id: id, status: 'open', firstSeen: now }, fresh);
@@ -1283,6 +1309,18 @@
       count: (a.count || 0) + (b.count || 0) };
   }
 
+  /* GIG workers owed, after everything else and out of every total: whether
+     their pay also runs outside these registers is not settled. */
+  function addGigNotice(notice, items) {
+    var gig = owedNoticeOf(items, {});
+    if (!notice || !gig) return notice;
+    var head = 'GIG workers, kept separate: ' + gig.people + ' associate' + (gig.people === 1 ? '' : 's') + ', ' +
+      fmtHours(gig.owed) + ' hrs (not in the total above, and not tasks)';
+    var list = function (s, from, to) { return s.slice(s.indexOf(from), to ? s.lastIndexOf(to) + to.length : undefined); };
+    return Object.assign({}, notice, { text: notice.text + '\n\n' + head + '\n' + list(gig.text, '• '),
+      html: notice.html + '<hr><h3>' + escHtml(head) + '</h3>' + list(gig.html, '<table', '</table>') });
+  }
+
   var REGISTER_KINDS = {
     unpaid: 'Beeline above paid',
     notPaid: 'In Beeline, not paid',
@@ -1333,6 +1371,8 @@
     applyCorrections: applyCorrections,
     owedNoticeOf: owedNoticeOf,
     combineNotices: combineNotices,
+    addGigNotice: addGigNotice,
+    gigBadgesOf: gigBadgesOf,
     MATCH_TOLERANCE: MATCH_TOLERANCE,
     FLAG_OVER_HOURS: FLAG_OVER_HOURS,
     REGISTER_KINDS: REGISTER_KINDS

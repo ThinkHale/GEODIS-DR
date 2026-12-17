@@ -169,7 +169,7 @@
       // render loop from asking twice; null weeks means not asked yet.
       paidWeeks: null, paidWeek: '', paid: null, paidLoading: false, paidKind: 'issues', paidRequested: false,
       // Completed discrepancies are hidden until asked for: "Anything still open".
-      discrepancyStatus: 'open', discrepancyLocation: 'all', missingDate: false,
+      discrepancyStatus: 'open', discrepancyLocation: 'all', issueSource: 'all', missingDate: false,
       afterCloseOnly: false, review: 'all',
       // Unreviewed hour changes on closed weeks, from the daily timesheet report.
       // Held here rather than in stores: they come from their own source and a
@@ -216,6 +216,14 @@
     var value = params.get(key);
     return allowed.indexOf(value) !== -1 ? value : fallback;
   }
+  /* Where a row on the Payroll issues list came from. Declared here because the
+     first route is applied before the payroll code below runs. */
+  var PAYROLL_SOURCES = [
+    ['discrepancies', 'Discrepancy form'],
+    ['hand', 'Raised by hand'],
+    ['owed', 'Paid vs Beeline'],
+    ['hourChanges', 'Beeline hours']
+  ];
   /* `site` used to mean four different things -- an On-Premise location, an
      attendance location, a Beeline work site and a payroll location -- so a
      link copied from one page could quietly filter another. Each now has its
@@ -265,6 +273,7 @@
     } else if (state.view === 'payroll') {
       state.payroll.discrepancyStatus = params.get('status') || 'open';
       state.payroll.discrepancyLocation = routeSite(params, 'payroll');
+      state.payroll.issueSource = routeChoice(params, 'from', ['all'].concat(PAYROLL_SOURCES.map(function (x) { return x[0]; })), 'all');
       state.payroll.missingDate = params.get('missing') === '1';
       state.payroll.afterCloseOnly = params.get('afterClose') === '1';
       state.payroll.review = routeChoice(params, 'review', ['all', 'reviewed', 'unreviewed'], 'all');
@@ -774,6 +783,7 @@
       extras.tab = state.payroll.tab;
       extras.status = state.payroll.discrepancyStatus === 'open' ? '' : state.payroll.discrepancyStatus;
       extras[SITE_PARAM.payroll] = state.payroll.discrepancyLocation; extras.missing = state.payroll.missingDate ? '1' : '';
+      extras.from = state.payroll.issueSource === 'all' ? '' : state.payroll.issueSource;
       extras.afterClose = state.payroll.afterCloseOnly ? '1' : ''; extras.review = state.payroll.review;
     } else if (state.view === 'associates') {
       extras.status = state.statusFilter; extras.quick = state.associateQuick;
@@ -1299,7 +1309,7 @@
       if (p ? !inMarket(p) : state.market !== 'all' && dsc.badge) return false;
       return PayrollCore.pipeline.needsAction(dsc.status);
     }).length;
-    return discrepancies + payrollTasks().filter(TasksCore.isOpen).length;
+    return discrepancies + payrollTasks().filter(TasksCore.isOpen).length + watchedPayrollTasks().length;
   }
   function overviewCounts() {
     var current = profilesInMarket().filter(function (p) { return !p.former; });
@@ -1415,7 +1425,7 @@
       Object.assign(state.tasks, { kind: 'all', status: 'all', urgency: 'urgent', source: 'all', showDone: false });
     } else if (name === 'payroll-open') {
       Object.assign(state.payroll, { tab: 'discrepancies', discrepancyStatus: 'open', discrepancyLocation: 'all',
-        missingDate: false, afterCloseOnly: false, review: 'all' });
+        issueSource: 'all', missingDate: false, afterCloseOnly: false, review: 'all' });
     } else if (name === 'timeoff-needs') {
       Object.assign(state.timeoff, { status: 'all', type: 'all', window: 'all', needsAction: true });
     }
@@ -3124,8 +3134,8 @@
     } else {
       var rows = state.payroll.filteredIssues || [];
       downloadCsvFile('Payroll_Issues_' + suffix,
-        /* "Raised" says which of the two kinds a line is, and "Date" says what
-           its date means -- the two pipelines are otherwise indistinguishable
+        /* "Raised" says which kind a line is, and "Date" says what
+           its date means -- the pipelines are otherwise indistinguishable
            in a spreadsheet, and a hand-raised task's date is when it was
            raised, not when the pay went wrong. */
         ['Associate', 'Badge', 'Site', 'Raised', 'Date', 'Date means', 'Week ending', 'Details', 'Status', 'Source'],
@@ -3133,7 +3143,7 @@
           var person = profile(row.badge);
           var rec = row.rec;
           return [person ? person.name : row.name || '', row.badge || '', row.location || '',
-            row.kind === 'task' ? 'By hand' : 'Discrepancy form', row.date || '',
+            row.kind === 'task' ? 'By hand' : PAYROLL_SOURCES.filter(function (x) { return x[0] === row.source; })[0][1], row.date || '',
             row.dateIsRaised ? 'Raised' : 'Issue date', row.weekEnding || '',
             [row.heading, row.detail].filter(Boolean).join(' — '),
             row.pipeline.statusMeta(rec.status).label, rec.source || ''];
@@ -4038,8 +4048,8 @@
       : t.sourceKind === 'owed' ? state.payroll.owed : null;
     return (list || []).filter(function (r) { return r && r.id === id; })[0] || null;
   }
-  function derivedTaskStatus(t) {
-    var where = '<div class="sub">also on ' + esc(t.sourceKind === 'timeoff' ? 'Time Off' : 'Payroll') + '</div>';
+  function derivedTaskStatus(t, onPayroll) {
+    var where = onPayroll ? '' : '<div class="sub">also on ' + esc(t.sourceKind === 'timeoff' ? 'Time Off' : 'Payroll') + '</div>';
     var rec = t.pastGroup ? null : derivedSource(t);
     if (rec && t.sourceKind === 'timeoff') return statusSelect(rec) + where;
     if (rec && t.sourceKind === 'discrepancies') return pipelineSelect(rec, PayrollCore.pipeline, 'discrepancies') + where;
@@ -4105,7 +4115,7 @@
     var pr = state.payroll;
     return sourceReturnBanner() + hero('Payroll', 'Discrepancies raised by the team, hours that changed after a period closed, and what payroll actually paid.', '', '') +
       '<div class="filter-row payroll-tabs" role="tablist" aria-label="Payroll views">' +
-      [['discrepancies', 'Discrepancies'], ['hours', 'Beeline hours'], ['paid', 'Paid vs Beeline']].map(function (x) {
+      [['discrepancies', 'Payroll issues'], ['hours', 'Beeline hours'], ['paid', 'Paid vs Beeline']].map(function (x) {
         return '<button class="suite-btn ' + (pr.tab === x[0] ? 'primary' : '') +
           '" id="payroll-tab-' + x[0] + '" role="tab" aria-controls="payroll-panel" tabindex="' +
           (pr.tab === x[0] ? '0' : '-1') + '" aria-selected="' + (pr.tab === x[0] ? 'true' : 'false') + '" data-payroll-tab="' +
@@ -4133,14 +4143,43 @@
     });
   }
 
-  /* Both records reduced to the row the merged table draws. What the two
+  /* What the suite noticed itself: hours owed, and hours that moved after a week
+     closed. Each is a payroll task on the Tasks page, and each also has a tab
+     of its own here -- but this list is where Open on the task lands, and it
+     used to leave them out, so the board showed payroll issues this page did
+     not have. Everything on the board as a payroll issue is on this list. */
+  function watchedPayrollTasks() {
+    return allTasks().filter(function (t) {
+      return t.derived && (t.sourceKind === 'owed' || t.sourceKind === 'hourChanges');
+    });
+  }
+  // Open until it is worked; then it leaves the list, as it leaves the board.
+  var WATCHED_PIPELINE = {
+    statusMeta: function (status) { return { key: String(status || ''), label: String(status || ''), cls: 'warn' }; }
+  };
+
+  /* Every record reduced to the row the merged table draws. What the two
      genuinely share becomes a field; what they do not -- the pipeline, the
      actions, the collection a status change is written to -- is carried
      alongside the record itself, so a row is still worked in its own terms. */
   function payrollRow(rec, kind) {
+    if (kind === 'watched') {
+      var src = derivedSource(rec) || {};
+      return {
+        id: rec.sourceId, kind: 'watched', source: rec.sourceKind, rec: rec, badge: rec.badge, name: rec.name,
+        location: rec.location || '',
+        date: String(rec.createdAt || '').slice(0, 10), dateIsRaised: true,
+        weekEnding: src.week || src.weekEnding || '',
+        heading: rec.sourceKind === 'owed'
+          ? 'Owed ' + src.owed + ' hrs (paid ' + src.paid + ', Beeline ' + src.beeline + ')'
+          : 'Hours changed ' + (src.delta > 0 ? '+' : '') + src.delta + ' (' + src.from + ' to ' + src.to + ')',
+        detail: rec.detail || '',
+        pipeline: WATCHED_PIPELINE, collection: '', open: true
+      };
+    }
     if (kind === 'task') {
       return {
-        id: rec.id, kind: 'task', rec: rec, badge: rec.badge, name: rec.name,
+        id: rec.id, kind: 'task', source: 'hand', rec: rec, badge: rec.badge, name: rec.name,
         location: rec.location || '',
         /* A hand-raised task has no "the day this went wrong" -- the form does
            not ask, because somebody raising one is describing a week, not a
@@ -4158,7 +4197,7 @@
       };
     }
     return {
-      id: rec.id, kind: 'discrepancy', rec: rec, badge: rec.badge, name: rec.name,
+      id: rec.id, kind: 'discrepancy', source: 'discrepancies', rec: rec, badge: rec.badge, name: rec.name,
       location: rec.location || '',
       date: rec.date || '', dateIsRaised: false,
       weekEnding: rec.weekEnding || '',
@@ -4231,16 +4270,19 @@
 
     // allTasks() has already applied the market filter, by the same rule the
     // owning panels use.
-    var taskRows = payrollTasks().filter(function (t) {
+    var taskRows = payrollTasks().concat(watchedPayrollTasks()).filter(function (t) {
       if (!q) return true;
       var p = t.badge ? profile(t.badge) : null;
       return searchText(p, (p ? '' : t.name || '') + ' ' + t.badge + ' ' + t.location + ' ' +
         t.title + ' ' + t.detail + ' ' + t.issueType + ' ' + t.status)
         .toLowerCase().indexOf(q) !== -1;
-    }).map(function (t) { return payrollRow(t, 'task'); });
+    }).map(function (t) { return payrollRow(t, t.derived ? 'watched' : 'task'); });
 
     var everything = scoped.concat(taskRows);
-    var beforeStatus = everything.filter(function (row) {
+    var inSource = everything.filter(function (row) {
+      return state.payroll.issueSource === 'all' || row.source === state.payroll.issueSource;
+    });
+    var beforeStatus = inSource.filter(function (row) {
       if (state.payroll.discrepancyLocation !== 'all' && row.location !== state.payroll.discrepancyLocation) return false;
       /* "Missing date" is a question about the FORM -- somebody submitted one
          without saying which day. A hand-raised task never carries an issue
@@ -4250,7 +4292,11 @@
       return true;
     });
     var all = beforeStatus.filter(payrollStatusFilter).sort(function (a, b) {
+      // What somebody reported comes before what the suite noticed: there can be
+      // hundreds of the second, and the table is capped.
       return (b.open ? 1 : 0) - (a.open ? 1 : 0) ||
+        (a.kind === 'watched' ? 1 : 0) - (b.kind === 'watched' ? 1 : 0) ||
+        (a.source === 'hourChanges' ? 1 : 0) - (b.source === 'hourChanges' ? 1 : 0) ||
         String(b.date || '').localeCompare(String(a.date || ''));
     });
     var rows = all.slice(0, MAX_ROWS);
@@ -4275,16 +4321,21 @@
         'typed differently on the form. Use Connect to link them.</div>' : '') +
       '<section class="suite-panel">' +
       '<div class="suite-panel-head"><h2>Payroll issues</h2><div class="suite-actions">' +
+      (mayEdit() ? '<button type="button" class="suite-btn primary" data-add-payroll>+ Payroll issue</button>' : '') +
       '<button class="suite-btn" data-nav="tasks">All tasks &rsaquo;</button></div></div>' +
       '<p class="perf-note">Everything raised about pay, however it arrived: the GEODIS ' +
-      'discrepancy form, and issues raised by hand from the <b>+ Task</b> button. Hand-raised ' +
-      'ones escalate after ' + TasksCore.kindMeta('payroll').hours +
-      ' hours and are the same records as the payroll ones on the Tasks page.</p>' +
+      'discrepancy form, issues raised by hand, hours owed from Paid vs Beeline, and Beeline hours ' +
+      'that changed after a week closed. All but the form ones escalate after ' + TasksCore.kindMeta('payroll').hours +
+      ' hours, and they are the same records as the payroll ones on the Tasks page.</p>' +
       '<div class="filter-row payroll-filter-row"><label class="filter-control filter-search"><span>Search</span>' +
       '<input class="suite-input" id="suite-search" value="' + esc(state.query) +
       '" placeholder="EID, name, location, detail, or status…"></label>' +
       '<label class="filter-control"><span>Status</span>' +
       '<select class="suite-select" id="payroll-status">' + payrollStatusOptions(beforeStatus) + '</select></label>' +
+      attendanceSelect('payroll-source', 'Raised from', state.payroll.issueSource,
+        [['all', 'Anywhere (' + everything.length + ')']].concat(PAYROLL_SOURCES.map(function (x) {
+          return [x[0], x[1] + ' (' + everything.filter(function (row) { return row.source === x[0]; }).length + ')'];
+        }))) +
       attendanceSelect('payroll-location', 'Site', state.payroll.discrepancyLocation,
         [['all', 'All sites']].concat(payrollLocations.map(function (location) { return [location, location]; }))) +
       '<label class="cov-ctl"><input type="checkbox" id="payroll-missing-date"' +
@@ -4296,13 +4347,14 @@
         rows.map(function (row) { return payrollRowHtml(row, now); }).join('') +
         '</tbody></table></div>' + rowCap(rows.length, all.length)
         : empty('Nothing raised yet', 'Payroll issues arrive from the GEODIS Payroll Discrepancy Form, ' +
-            'or from the + Task button.')) +
+            'or from the + Payroll issue button.')) +
       '</section>';
   }
 
   function payrollRowHtml(row, now) {
     var p = profile(row.badge);
-    var task = row.kind === 'task' ? row.rec : null;
+    var watched = row.kind === 'watched';
+    var task = row.kind === 'discrepancy' ? null : row.rec;
     var urgency = task ? TasksCore.urgencyOf(task, now) : TasksCore.NONE;
     return '<tr id="record-' + esc(row.id) + '" tabindex="-1" class="' +
       (urgency === TasksCore.URGENT ? 'cov-row bad ' : urgency === TasksCore.DUE ? 'cov-row warn ' :
@@ -4322,12 +4374,12 @@
          repeat them; what it adds is the kind of issue and whatever was typed. */
       '<td class="detail-cell">' +
       (task ? '<div class="name detail-text">' + esc(row.heading || 'Raised by hand') + '</div>' +
-        '<div class="sub">Raised by hand</div>' : '') +
+        '<div class="sub">' + (watched ? 'From ' + esc(row.rec.source) : 'Raised by hand') + '</div>' : '') +
       (detailText(row.detail, task ? 'sub' : '') ||
         (task ? '' : '<span class="sub">&mdash;</span>')) + '</td>' +
-      '<td>' + pipelineSelect(row.rec, row.pipeline, row.collection) +
+      '<td>' + (watched ? derivedTaskStatus(row.rec, true) : pipelineSelect(row.rec, row.pipeline, row.collection)) +
       (task ? urgencyChip(task, now) : '') + '</td>' +
-      '<td>' + (mayEdit()
+      '<td>' + (mayEdit() && !watched
         ? (task
             ? '<button class="suite-btn" data-task-done="' + esc(task.id) + '"' +
               (TasksCore.isOpen(task) ? '' : ' disabled') + '>Complete</button>'
@@ -4474,7 +4526,7 @@
     notBilled: 'A GEODIS associate who was paid but has no Beeline hours for the week.',
     overpaid: 'Paid more than Beeline shows: often PTO, which is paid and not billed, or a correction to an earlier week paid on this check.',
     explained: 'Paid and Beeline differ, and the branch summary shows why: the GEODIS hours worked that week match Beeline, and the rest of the check was another client, PTO, incentive or show-up pay, or an earlier week.',
-    match: 'Paid and billed the same.'
+    match: 'Paid and billed within an hour of each other, which is treated as rounding.'
   };
   function payrollPaid() {
     var pr = state.payroll;
@@ -7824,8 +7876,9 @@
     return changes;
   }
 
-  function modal(type, badge) {
+  function modal(type, badge, kind) {
     var fields = '', title = '';
+    kind = kind || TasksCore.DEFAULT_KIND;
     /* There is no "new time-off request" form. Requests are raised on the shared
        IL PTO tracker, which is what actually gets paid from -- one typed in here
        would be approved here and still leave the person marked absent by the
@@ -7837,11 +7890,11 @@
          they were raising, and asked nobody for the thing that actually
          identifies the work -- which day the absence was, which week the pay was
          short. So a payroll issue and a follow-up looked identical once saved. */
-      fields = field('Kind', 'kind', 'select', TasksCore.DEFAULT_KIND, taskKindChoices()) +
+      fields = field('Kind', 'kind', 'select', kind, taskKindChoices()) +
         '<div class="task-kind-note full" id="task-kind-note">' +
-        esc(taskKindNote(TasksCore.DEFAULT_KIND)) + '</div>' +
+        esc(taskKindNote(kind)) + '</div>' +
         '<div class="task-kind-fields full" id="task-fields">' +
-        taskFieldsFor(TasksCore.DEFAULT_KIND, badge) + '</div>';
+        taskFieldsFor(kind, badge) + '</div>';
     } else {
       title = 'Add off-board request';
       fields = field('Req ID', 'id', 'text', 'REQ-' + Date.now().toString().slice(-6)) +
@@ -7861,7 +7914,7 @@
       '<form class="suite-form" data-form="' + type + '">' + fields +
       '<div class="suite-modal-actions"><button type="button" class="suite-btn" data-close>Cancel</button>' +
       '<button class="suite-btn primary">' + (type === 'task' ? 'Create task' : 'Add local request') + '</button></div></form></div></div>');
-    activateDialog('[name="title"],[name="id"]');
+    activateDialog('[name="title"],[name="id"],[name="badge"]');
   }
 
   /* ---------- persistence ----------
@@ -7997,7 +8050,7 @@
       if (sourcePanel === 'payroll') {
         state.payroll.tab = 'discrepancies';
         state.payroll.discrepancyStatus = 'all'; state.payroll.discrepancyLocation = 'all';
-        state.payroll.missingDate = false;
+        state.payroll.issueSource = 'all'; state.payroll.missingDate = false;
       }
       var hourChange = sourcePanel === 'payroll' && (state.payroll.openChanges || [])
         .filter(function (c) { return c.id === sourceId; })[0];
@@ -8323,6 +8376,7 @@
     }
 
     if (e.target.closest('[data-add-task]')) { modal('task', ''); return; }
+    if (e.target.closest('[data-add-payroll]')) { modal('task', '', 'payroll'); return; }
 
     var editTask = e.target.closest('[data-task-edit]');
     if (editTask) {
@@ -8864,6 +8918,7 @@
     if (e.target.id === 'timeoff-needs') { state.timeoff.needsAction = e.target.checked; render(); return; }
     if (e.target.id === 'timeoff-completed') { state.timeoff.showCompleted = e.target.checked; render(); }
     if (e.target.id === 'payroll-status') { state.payroll.discrepancyStatus = e.target.value; render(); return; }
+    if (e.target.id === 'payroll-source') { state.payroll.issueSource = e.target.value; render(); return; }
     if (e.target.id === 'payroll-location') { state.payroll.discrepancyLocation = e.target.value; render(); return; }
     if (e.target.id === 'payroll-missing-date') { state.payroll.missingDate = e.target.checked; render(); return; }
     if (e.target.id === 'payroll-after-close') { state.payroll.afterCloseOnly = e.target.checked; render(); return; }

@@ -347,6 +347,11 @@ Each change:
   There is no second place to close it;
 - is in the **notice** the upload returns, for the flow to email.
 
+Only **Chicago and St. Louis** are followed (`PAYROLL_MARKETS` in
+`functions/index.js`). The report covers every GEODIS market and all of it is
+stored, but changes in the others are not shown, not tasks and not emailed. To
+follow another market, add its name to that list.
+
 The exception is a week whose payroll registers are in, for a change in a
 market those registers pay. That change is still recorded on its week, but it
 is not a task and is not emailed. Paid vs Beeline compares the same hours with
@@ -571,7 +576,7 @@ Subtotal rows, which have no employee, are skipped. Pay amounts are **not
 stored**: only EID, name, hours and check count are kept.
 
 When the EID cannot be matched, a person can still be matched by name, but
-only when the name is unique on both sides. Differences of 0.05 hours or less
+only when the name is unique on both sides. Differences of 1 hour or less
 count as a match: the register and Beeline round differently.
 
 Each person lands in one of these groups:

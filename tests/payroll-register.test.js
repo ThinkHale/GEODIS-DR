@@ -220,6 +220,65 @@ console.log('— paid vs Beeline —');
   t('an open identity on both sides still matches by name', of('W9') && of('W9').via === 'name' && of('W9').eid === 'E5');
 }
 
+console.log('— only more than an hour is flagged —');
+{
+  const sub = '2026-12-07T06:00';
+  const cases = [['C1', 40, 41], ['C2', 40, 41.01], ['C3', 41, 40], ['C4', 41.01, 40], ['C5', 40, 40.5]];
+  const run = beeRows => P.reconcileRegisters({
+    registers: [{ branch: '20062', ranAt: '2026-12-09T17:20', rows: cases.map(([e, paid]) => ({ eid: e, name: 'X, ' + e, hours: paid }))
+      .concat([{ eid: 'C8', name: 'Y, C', hours: 1 }]) }],
+    beeRows, eidOfBadge: b => b.replace('B', 'C'), personOfEid: e => ({ badge: e.replace('C', 'B'), market: 'Chicago' })
+  });
+  const rows = cases.map(([e, , bee]) => ({ badge: e.replace('C', 'B'), name: e, hours: bee, market: 'Chicago', submittedAt: sub }))
+    .concat([{ badge: 'B6', name: 'C6', hours: 1, market: 'Chicago', submittedAt: sub },
+             { badge: 'B7', name: 'C7', hours: 1.25, market: 'Chicago', submittedAt: sub }]);
+  const out = run(rows);
+  const kind = e => out.lines.filter(l => l.eid === e)[0].kind;
+  t('exactly an hour either way is not flagged', kind('C1') === 'match' && kind('C3') === 'match' && kind('C5') === 'match');
+  t('a hundredth more than an hour is', kind('C2') === 'unpaid' && kind('C4') === 'overpaid');
+  t('the difference is still shown on a match', out.lines.filter(l => l.eid === 'C1')[0].diff === 1);
+  t('an hour on one side only is not flagged either', kind('C6') === 'match' && kind('C8') === 'match' && kind('C7') === 'notPaid');
+  const first = P.updateOwed({}, '2026-12-06', out, '2026-12-10T12:00:00Z');
+  t('only those over an hour are owed', first.added.map(i => i.eid).sort().join() === 'C2,C7');
+  // Items raised under the old rule clear by themselves at the next comparison.
+  const old = { items: [{ id: '2026-12-06|e:C5', week: '2026-12-06', eid: 'C5', owed: 0.5, status: 'open' }] };
+  t('one raised before, at an hour or less, clears', P.updateOwed(old, '2026-12-06', out, '2026-12-10T12:00:00Z').cleared.length === 1);
+}
+
+console.log('— gig workers the CRM does not list yet —');
+{
+  /* Week ending 2026-12-13: seven gig workers were in Beeline and on the
+     register for the same hours, in neither CRM report, and flagged not paid. */
+  const sub = '2026-12-16T12:35';
+  const known = ['E1', 'E2', 'E3'];
+  const run = (paid, bee) => P.reconcileRegisters({
+    registers: [{ branch: '20062', ranAt: '2026-12-16T21:08', rows: known.map(e => ({ eid: e, name: 'K, ' + e, hours: 40 })).concat(paid) }],
+    beeRows: known.map(e => ({ badge: 'B' + e, name: e, hours: 40, market: 'Chicago', submittedAt: sub }))
+      .concat(bee.map(b => Object.assign({ market: 'Chicago', submittedAt: sub }, b))),
+    eidOfBadge: b => (known.indexOf(b.slice(1)) !== -1 ? b.slice(1) : ''),
+    personOfEid: e => (known.indexOf(e) !== -1 ? { badge: 'B' + e } : null)
+  });
+  const of = (out, b) => out.lines.filter(l => l.badge === b)[0];
+  let out = run([{ eid: 'N1', name: 'HOLT, FERN D.', hours: 12.1 }, { eid: 'N2', name: 'LUNA, ROSA', hours: 4.05 }],
+    [{ badge: 'G1', name: 'Fern Holt', hours: 12.1 }, { badge: 'G2', name: 'Luna Rosa', hours: 4.05 }]);
+  t('the same name and the same hours is the same person', of(out, 'G1').kind === 'match' && of(out, 'G1').eid === 'N1' && of(out, 'G1').via === 'name');
+  t('with the names the wrong way round too', of(out, 'G2').kind === 'match' && of(out, 'G2').eid === 'N2');
+  out = run([{ eid: 'N1', name: 'HOLT, FERN', hours: 30 }], [{ badge: 'G1', name: 'Fern Holt', hours: 12.1 }]);
+  t('a namesake with other hours is not', of(out, 'G1').kind === 'notPaid' && out.summary.otherClients === 1);
+  out = run([{ eid: 'N1', name: 'HOLT, FERN', hours: 12.1 }, { eid: 'N9', name: 'HOLT, FERN', hours: 8 }], [{ badge: 'G1', name: 'Fern Holt', hours: 12.1 }]);
+  t('nor is one of two namesakes', of(out, 'G1').kind === 'notPaid');
+}
+
+console.log('— the morning email —');
+{
+  const owed = P.owedNoticeOf([{ id: 'a', week: '2026-12-13', eid: 'E1', name: 'Ava Reed', kind: 'unpaid', paid: 30, beeline: 38, owed: 8 }]);
+  const moved = P.noticeOf([{ key: 'k', name: 'Ben Ortiz', weekEnding: '2026-12-13', from: 0, to: 2734.51, delta: 2734.51, market: 'Texas' }]);
+  const both = P.combineNotices(owed, moved);
+  t('only the owed hours are totalled in the subject', /hours owed: 1 associate, 8 hrs/.test(both.subject) && !/2,?734/.test(both.subject));
+  t('the other changes are counted there, not added up', /plus 1 Beeline hour change to review/.test(both.subject));
+  t('and headed as not owed', /Not owed hours/.test(both.text) && /Not owed hours/.test(both.html));
+}
+
 console.log('— the Branch Summary (BBR) —');
 const BBR_HEAD = ['Client Name', 'Emp ID', 'Employee Name', 'Assignment #', 'Wk Ending', 'Pay/Bill Type', 'Pay Rate',
   'OT Pay Rate', 'DT Pay Rate', 'Total Pay Hrs', 'Pay Hours', 'OT Hours', 'DT Hours', 'Gross Pay', 'Bill Rate', 'OT Rate',
@@ -279,13 +338,13 @@ const bookAoa = buf => { const wb = XLSX.read(buf, { type: 'buffer' });
   const without = P.reconcileRegisters({ registers: [reg], beeRows, eidOfBadge, personOfEid });
   const out = P.reconcileRegisters({ registers: [reg], beeRows, eidOfBadge, personOfEid, summaries: [sum] });
   const of = e => out.lines.filter(l => l.eid === e)[0];
-  t('without a summary they are differences', without.summary.overpaid === 5 && without.summary.explained === 0);
+  t('without a summary they are differences', without.summary.overpaid === 4 && without.summary.explained === 0);
   t('hours for another client explain paid above Beeline', of('S1').kind === 'explained' && of('S1').was === 'overpaid' &&
     /28 h for another client/.test(of('S1').because) && of('S1').breakdown.otherClient === 28);
   t('and the MCR for an earlier week is listed', of('S1').corrections.length === 1 && of('S1').corrections[0].method === 'MCR' &&
     /MCR WE 11\/29 \(51PT\)/.test(of('S1').because));
   t('vacation explains it', of('S2').kind === 'explained' && /10 h vacation\/PTO/.test(of('S2').because));
-  t('a one-unit incentive explains it; its MCR is not a correction', of('S3').kind === 'explained' &&
+  t('a one-unit incentive is within the hour; its MCR is not a correction', of('S3').kind === 'match' &&
     /1 h incentive/.test(of('S3').because) && !of('S3').corrections);
   t('a reversal for an earlier week explains Beeline above paid', of('S4').kind === 'explained' && of('S4').was === 'unpaid');
   t('GEODIS hours for an earlier week explain it', of('S5').kind === 'explained' && /6 h for an earlier week/.test(of('S5').because));
@@ -293,7 +352,7 @@ const bookAoa = buf => { const wb = XLSX.read(buf, { type: 'buffer' });
     of('S6').breakdown.geodis === 30 && /the summary shows 30 h of the 34 h paid/.test(of('S6').because));
   t('hours submitted after payroll ran stay Beeline above paid', of('S7').kind === 'unpaid' && of('S7').addedAfterPayroll);
   t('somebody not on the summary is untouched', of('N1').kind === 'unpaid' && !of('N1').breakdown);
-  t('the summary counts them', out.summary.explained === 5 && out.summary.explainedHours === 49 &&
+  t('the summary counts them', out.summary.explained === 4 && out.summary.explainedHours === 48 &&
     out.summary.summaries.join() === '20062' && out.summary.corrections === 2);
   t('explained sorts after the differences', out.lines.map(l => l.kind).indexOf('explained') > out.lines.map(l => l.kind).lastIndexOf('overpaid'));
 }

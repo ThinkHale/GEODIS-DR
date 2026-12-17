@@ -346,6 +346,24 @@ console.log('— through the endpoint, day by day —');
   r = await post(report(50, 40, 8), '2026-12-17T13:00:00Z');
   t('two weeks after close the week is no longer watched', r.body.weeks.find(w => w.weekEnding === '2026-11-29').state === 'past' && r.body.changes === 0);
 
+  // Only Chicago and St. Louis are followed; the rest is stored and left alone.
+  files = { 'raw/beeline-latest.xlsx': beeBook() };
+  const twoMarkets = (ava, cara) => [HEAD,
+    ts('Ava', 'Reed', ava, '9/14/2026', '11/29/2026', '12/1/2026 7:49:00 PM', 'AReed1234', ROMEO),
+    ts('Cara', 'Diaz', cara, '11/30/2026', '11/29/2026', '12/1/2026 7:49:00 PM', 'CDiaz7001', CARLISLE)];
+  await post(twoMarkets(38, 20), '2026-12-02T13:00:00Z');
+  r = await post(twoMarkets(40, 30), '2026-12-03T13:00:00Z');
+  t('a change in another market is not in the email', r.body.changes === 1 && /Ava Reed/.test(r.body.notice.text) && !/Cara Diaz/.test(r.body.notice.text));
+  t('nor a task', open().length === 1 && open()[0].name === 'Ava Reed');
+  t('but it is still stored', period('2026-11-29').changes.length === 2 && period('2026-11-29').snapshots.slice(-1)[0].rows.length === 2);
+  let seen = (await payroll('GET', { payroll: '1', week: '2026-11-29' })).body.period;
+  t('the week is shown without it, totals included', seen.changes.length === 1 && seen.snapshots.slice(-1)[0].rows.length === 1 &&
+    seen.snapshots.slice(-1)[0].summary.people === 1 && seen.snapshots.slice(-1)[0].summary.totalHours === 40 &&
+    seen.snapshots.slice(-1)[0].summary.net === 2);
+  // What was listed before this rule goes at once, not at the next pull.
+  files[OPEN_HOUR_CHANGES_PATH] = JSON.stringify({ changes: open().concat([{ id: 'CHG-tx', name: 'Tex', market: 'Texas', delta: 5 }]) });
+  t('one already on the open list is not served', (await payroll('GET', { payroll: '1', open: '1' })).body.changes.length === 1);
+
   // A close set by hand wins over the automatic one.
   files = { 'raw/beeline-latest.xlsx': beeBook() };
   files[PAYROLL_DIR + '/2026-11-29.json'] = JSON.stringify({ weekEnding: '2026-11-29', closesAt: '2026-12-03T00:00:00.000Z', closeBy: 'Cody' });

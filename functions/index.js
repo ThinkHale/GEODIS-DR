@@ -278,6 +278,11 @@ const OPEN_HOUR_CHANGES_PATH = 'payroll/open-changes.json';
    map records, per compared week, the markets the registers pay -- an hour
    change in one of those is followed here instead of as its own task. */
 const OWED_PATH = 'payroll/owed.json';
+/* The markets whose hour changes are followed. The timesheet report covers the
+   whole GEODIS program; every market in it is still stored, but only these are
+   shown on Payroll, raised as tasks or emailed. A row with no market is kept:
+   it could belong to one of them. */
+const PAYROLL_MARKETS = ['Chicago', 'St. Louis'];
 const TIMESHEETS_RAW_PATH = 'raw/timesheets-latest.xlsx';   // the last 30-day timesheet report
 /* Which feed a pull came from. The timesheet report keys rows by Kronos id and
    the older ?payroll rows feed by badge, so a pull is only ever compared with
@@ -1761,7 +1766,7 @@ async function handlePayroll(req, res) {
     if (req.query.open !== undefined) {
       // Unreviewed changes on closed weeks, for the Tasks queue.
       const doc = await readJsonFile(OPEN_HOUR_CHANGES_PATH);
-      let changes = Array.isArray(doc.changes) ? doc.changes : [];
+      let changes = (Array.isArray(doc.changes) ? doc.changes : []).filter(inPayrollMarkets);
       if (restricted) {
         const visible = MarketAccess.filterPayroll(actor, { changes: changes }, await datedMarketContext());
         changes = (visible && visible.changes) || [];
@@ -1775,13 +1780,13 @@ async function handlePayroll(req, res) {
         const visible = await Promise.all(periods.map(async key => ({
           key: key,
           period: visiblePayrollPeriod(actor,
-            await readJsonFile(PAYROLL_DIR + '/' + key + '.json'), context)
+            payrollMarketsOnly(await readJsonFile(PAYROLL_DIR + '/' + key + '.json')), context)
         })));
         periods = visible.filter(row => hasPayrollRows(row.period)).map(row => row.key);
       }
       res.status(200).json({ ok: true, periods: periods }); return;
     }
-    const stored = await readJsonFile(PAYROLL_DIR + '/' + week + '.json');
+    const stored = payrollMarketsOnly(await readJsonFile(PAYROLL_DIR + '/' + week + '.json'));
     const context = restricted ? await datedMarketContext() : null;
     res.status(200).json({ ok: true,
       period: restricted ? visiblePayrollPeriod(actor, stored, context) : stored });
@@ -1944,18 +1949,42 @@ async function handlePayroll(req, res) {
     closeUpdatedAt: period.closeUpdatedAt });
 }
 
+/* A stored period as Payroll shows it: the followed markets only, with the
+   latest pull's totals worked out again from the rows that are left. */
+function payrollMarketsOnly(period) {
+  const snaps = period && Array.isArray(period.snapshots) ? period.snapshots : [];
+  const changes = period && Array.isArray(period.changes) ? period.changes : [];
+  const latest = snaps[snaps.length - 1];
+  const hasOther = changes.concat((latest && latest.rows) || []).some(r => !inPayrollMarkets(r));
+  if (!hasOther) return period;
+  const out = Object.assign({}, period, { changes: changes.filter(inPayrollMarkets) });
+  if (latest && Array.isArray(latest.rows)) {
+    const rows = latest.rows.filter(inPayrollMarkets);
+    const totals = Payroll.compareHours(null, { weekEnding: period.weekEnding, takenAt: latest.takenAt, rows: rows }, {}).summary;
+    const moved = out.changes.filter(c => c.at === latest.takenAt);
+    const count = kind => moved.filter(c => c.kind === kind).length;
+    Object.assign(totals, { added: count('added'), removed: count('removed'), changed: count('changed'), touched: moved.length,
+      net: Math.round(moved.reduce((a, c) => a + Number(c.delta || 0), 0) * 100) / 100 });
+    out.snapshots = snaps.slice(0, -1).concat([Object.assign({}, latest, { rows: rows, summary: totals })]);
+  }
+  return out;
+}
+
 /* ---------- the open-changes list ----------
    add: changes to list (each gets its key as id); drop: keys to take off. */
+function inPayrollMarkets(r) {
+  return !!r && (!r.market || PAYROLL_MARKETS.indexOf(r.market) !== -1);
+}
 async function updateOpenHourChanges(add, drop) {
   const doc = await readJsonFile(OPEN_HOUR_CHANGES_PATH);
   const covered = coveredByRegister(await readJsonFile(OWED_PATH));
   let list = Array.isArray(doc.changes) ? doc.changes : [];
   const gone = new Set(drop || []);
-  list = list.filter(c => !gone.has(c.id) && !covered(c));
+  list = list.filter(c => !gone.has(c.id) && !covered(c) && inPayrollMarkets(c));
   const have = new Set(list.map(c => c.id));
   (add || []).forEach(c => {
     const id = Payroll.changeKey(c);
-    if (have.has(id) || covered(c)) return;
+    if (have.has(id) || covered(c) || !inPayrollMarkets(c)) return;
     have.add(id);
     list.push(Object.assign({ id: id }, c));
   });
@@ -2121,7 +2150,7 @@ async function handleTimesheets(req, res) {
   }
   if (!owedDoc) owedDoc = await readJsonFile(OWED_PATH);
   const covered = coveredByRegister(owedDoc);
-  const alerts = recorded.filter(c => !covered(c));
+  const alerts = recorded.filter(c => inPayrollMarkets(c) && !covered(c));
   if (recorded.length) await updateOpenHourChanges(recorded, []);
   // Owed items go into one email each: the first morning after they are found.
   const toTell = (Array.isArray(owedDoc.items) ? owedDoc.items : []).filter(it => it.status === 'open' && !it.notifiedAt);
@@ -2135,7 +2164,8 @@ async function handleTimesheets(req, res) {
   });
   if (unmatched) warnings.push(unmatched + ' person-week(s) could not be found in the Beeline export (by Kronos id, or by name with the start date or building), so they carry no badge.');
   /* `changes` is what the notice lists, because the flow emails when it is
-     above zero: owed items, and the hour changes no register covers.
+     above zero: owed items, and the hour changes in PAYROLL_MARKETS no
+     register covers.
      `hourChanges` is every change recorded, covered or not. */
   res.status(200).json({
     ok: true, takenAt: takenAt, rows: parsed.rows.length, unmatched: unmatched,

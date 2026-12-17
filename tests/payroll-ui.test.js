@@ -173,7 +173,25 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
     const m = $$('.metric').filter(x => x.querySelector('.metric-label').textContent.trim() === label)[0];
     return m ? m.querySelector('.metric-value').textContent.trim() : null;
   };
-  t('open count spans both kinds', tile('Open') === '3');
+  t('open count spans every kind', tile('Open') === '5');
+  /* Everything the board shows as a payroll issue is here too. Hours owed and
+     hour changes used to be on tabs of their own only, so Open on one of those
+     tasks landed on a list that did not have it. */
+  t('hours owed are on the list', !!rowFor('Cara Kim') && /Owed 8 hrs \(paid 30, Beeline 38\)/.test(rowFor('Cara Kim').textContent) &&
+    /From Paid vs Beeline/.test(rowFor('Cara Kim').textContent) && !!rowFor('Cara Kim').querySelector('[data-owed]'));
+  t('one already settled is not', !rowFor('Ida Moss'));
+  t('and so are hours that moved after a close', $$('tbody tr').some(r => /Hours changed \+4 \(40 to 44\)/.test(r.textContent) &&
+    r.querySelector('[data-payroll-review]')));
+  t('what people reported comes before what the suite noticed',
+    /Hours changed/.test($$('tbody tr').pop().textContent) && !/Owed 8|Hours changed/.test($$('tbody tr')[0].textContent));
+  const pickSource = v => { const el = $('#payroll-source'); el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); return settle(20); };
+  await pickSource('owed');
+  t('the list narrows to one source', $$('.suite-table tbody tr').length === 1 && !!rowFor('Cara Kim'));
+  await pickSource('all');
+  click($('[data-add-payroll]'));
+  t('a payroll issue can be raised from here, already that kind', $('[data-form="task"] [name="kind"]').value === 'payroll' &&
+    !!$('[data-form="task"] [name="weekEnding"]') && !!$('[data-form="task"] [name="issueType"]'));
+  click($('#suite-modal [data-close]'));
   t('unmatched counted', tile('Unmatched') === '1');
   t('and bannered', d.body.textContent.indexOf('could not be matched to an associate') !== -1);
 
@@ -217,7 +235,7 @@ const rowFor = n => $$('.suite-table tbody tr').find(tr => tr.textContent.indexO
   t('the status filter is one list, not two groups', $('#payroll-status').querySelectorAll('optgroup').length === 0);
   const named = statusOpts().filter(v => v !== 'all' && v !== 'open');
   t('each status once', new Set(named.map(v => v.toLowerCase())).size === named.length);
-  t('only the statuses that occur', named.length <= 3 && named.indexOf('Open') !== -1 && named.indexOf('Received') !== -1 &&
+  t('only the statuses that occur', named.length <= 5 && named.indexOf('Owed') !== -1 && named.indexOf('Open') !== -1 && named.indexOf('Received') !== -1 &&
     named.indexOf('Cancelled') === -1);
   t('each with how many rows carry it', /Received \(2\)/.test($('#payroll-status').textContent));
   await setStatus('Open');

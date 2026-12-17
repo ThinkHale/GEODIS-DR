@@ -856,11 +856,9 @@
      }
 
      Each person lands in one of:
-       match      paid and billed the same, within MATCH_TOLERANCE. Beeline rounds
-                  each day to the hundredth and payroll rounds the week, so a
-                  hundredth or two either way is arithmetic, not a difference:
-                  on the first real week (ending 2026-12-06) 72 people were off
-                  by 0.01-0.02 and the next smallest gap was 0.26.
+       match      paid and billed within FLAG_OVER_HOURS of each other. The two
+                  systems round differently, so an hour or less either way is
+                  not raised as a difference, whichever way it falls.
        unpaid     Beeline has MORE than was paid. With a Submitted Date after the
                   register ran, the hours went into Beeline after payroll closed.
        overpaid   paid MORE than Beeline has. Often PTO, which is paid and not
@@ -875,6 +873,10 @@
                   the summary only partly accounts for still says what it found.
      A paid person who is not a GEODIS associate at all is another client's,
      counted and left out. */
+  /* A difference is only flagged when it is MORE than this many hours. */
+  var FLAG_OVER_HOURS = 1;
+  /* Two figures that should be the same number: hundredths of arithmetic only.
+     For deciding that two records are the same thing, not for what to flag. */
   var MATCH_TOLERANCE = 0.05;
   function reconcileRegisters(input) {
     input = input || {};
@@ -974,6 +976,31 @@
       b.viaName = p.eid;
       claimed.add(p.eid);
     });
+    /* Neither side in the CRM. New gig workers reach Beeline and payroll before
+       the CRM view lists them, so the paid EID looks like another client's and
+       the rule above leaves them "in Beeline, not paid": seven people and 48.22
+       hours for the week ending 2026-12-13, every one of them paid. A name alone
+       is still not enough, but one name on each side AND the same hours to the
+       hundredth is. Beeline sometimes has the two names the wrong way round. */
+    var strangers = new Map(), unplaced = new Map();
+    var addTo = function (map, key, x) { map.set(key, (map.get(key) || []).concat([x])); };
+    paid.forEach(function (p) {
+      if (claimed.has(p.eid) || p.hours <= 0 || personOfEid(p.eid)) return;
+      registerNameKeys(p.name).forEach(function (nk) { addTo(strangers, nk, p); });
+    });
+    bee.forEach(function (b) {
+      if (b.eid || b.viaName || b.hours <= 0 || markets.indexOf(b.market) === -1) return;
+      var nk = beelineNameKey(b.name);
+      if (!nk) return;
+      var hits = [nk, nk.split('|').reverse().join('|')].reduce(function (a, k) { return a.concat(strangers.get(k) || []); }, [])
+        .filter(function (p, i, all) { return all.indexOf(p) === i; });
+      if (hits.length === 1) addTo(unplaced, hits[0].eid, b);
+    });
+    unplaced.forEach(function (list, eid) {
+      if (list.length !== 1 || Math.abs(round2(list[0].hours - paid.get(eid).hours)) > MATCH_TOLERANCE) return;
+      list[0].viaName = eid;
+      claimed.add(eid);
+    });
 
     var lines = [], seenPaid = new Set(), otherClients = 0;
     var addedAfter = function (b, p) { return !!(p && p.ranAt && b.submittedAt && b.submittedAt > p.ranAt); };
@@ -983,19 +1010,19 @@
       if (p) {
         seenPaid.add(eid);
         var diff = round2(b.hours - p.hours);
-        var kind = Math.abs(diff) <= MATCH_TOLERANCE ? 'match' : diff > 0 ? 'unpaid' : 'overpaid';
+        var kind = Math.abs(diff) <= FLAG_OVER_HOURS ? 'match' : diff > 0 ? 'unpaid' : 'overpaid';
         lines.push(explain(line(kind, b, p, diff, b.viaName ? 'name' : 'eid', kind === 'unpaid' && addedAfter(b, p)),
           breakdowns.get(eid)));
         return;
       }
       if (b.hours <= 0 || markets.indexOf(b.market) === -1) return;
-      lines.push(line('notPaid', b, null, b.hours, '', false));
+      lines.push(line(b.hours <= FLAG_OVER_HOURS ? 'match' : 'notPaid', b, null, b.hours, '', false));
     });
     paid.forEach(function (p) {
       if (seenPaid.has(p.eid) || p.hours <= 0) return;
       var who = personOfEid(p.eid);
       if (!who) { otherClients++; return; }
-      lines.push(explain(line('notBilled', { eid: p.eid, badge: who.badge || '', name: who.name || p.name,
+      lines.push(explain(line(p.hours <= FLAG_OVER_HOURS ? 'match' : 'notBilled', { eid: p.eid, badge: who.badge || '', name: who.name || p.name,
         market: who.market || '', location: '', hours: 0, submittedAt: '' }, p, round2(-p.hours), 'eid', false),
         breakdowns.get(p.eid)));
     });
@@ -1024,7 +1051,7 @@
   }
   /* Sets a line beside its Branch Summary breakdown. A mismatch is explained
      when the summary accounts for both sides: its GEODIS hours for the week
-     equal Beeline's, and all its lines add up to what the register paid. A
+     are within FLAG_OVER_HOURS of Beeline's, and all its lines add up to what the register paid. A
      check with hours the summary does not show stays a difference, and says
      so. A match is left a match,
      with any corrections on its check still listed. A Beeline-above-paid line
@@ -1037,7 +1064,7 @@
     l.because = breakdownText(b);
     if (l.kind === 'match') return l;
     var paysUp = Math.abs(round2(l.paid - b.total)) <= MATCH_TOLERANCE;
-    if (!l.addedAfterPayroll && paysUp && Math.abs(round2(l.beeline - b.geodis)) <= MATCH_TOLERANCE) {
+    if (!l.addedAfterPayroll && paysUp && Math.abs(round2(l.beeline - b.geodis)) <= FLAG_OVER_HOURS) {
       l.was = l.kind;
       l.kind = 'explained';
     } else if (!paysUp) {
@@ -1082,8 +1109,8 @@
        - and anyone can mark one resolved, which is how an item whose
          correction cannot be seen (an MCR line shows 0 hours) gets closed.
 
-     A closed item stays closed unless Beeline rises past what it was closed
-     at, which is exactly the change after the week stopped being looked at
+     A closed item stays closed unless Beeline rises more than FLAG_OVER_HOURS
+     past what it was closed at, which is exactly the change after the week stopped being looked at
      that this exists to catch.
 
      The comparison has Beeline rows only while the daily 30-day timesheet
@@ -1119,7 +1146,7 @@
     (result.lines || []).forEach(function (l) {
       if (!OWED_KINDS[l.kind]) return;
       var owed = owedOf(l);
-      if (owed <= MATCH_TOLERANCE) return;
+      if (owed <= FLAG_OVER_HOURS) return;
       var id = owedId(week, l);
       if (seen.has(id)) return;
       seen.add(id);
@@ -1135,7 +1162,7 @@
       }
       var prev = items[i], next = Object.assign({}, prev, fresh);
       var closedAt = prev.closedOwed != null ? prev.closedOwed : prev.owed;
-      var rose = (prev.status === 'resolved' || prev.status === 'corrected') && owed > round2(closedAt + MATCH_TOLERANCE);
+      var rose = (prev.status === 'resolved' || prev.status === 'corrected') && owed > round2(closedAt + FLAG_OVER_HOURS);
       if (prev.status === 'cleared' || rose) {
         next.status = 'open';
         next.note = rose ? 'Reopened: Beeline rose to ' + l.beeline + ' h after this was ' + prev.status +
@@ -1191,7 +1218,7 @@
       var on = found[found.length - 1].paidOn;
       var what = found.map(function (c) { return c.method + ' ' + c.code + ' ' + c.hours + ' h'; }).join(', ');
       var correction = { weekEnding: on, hours: worked, lines: found.slice(0, 10) };
-      if (worked >= round2(it.owed - MATCH_TOLERANCE)) {
+      if (worked >= round2(it.owed - FLAG_OVER_HOURS)) {
         var done = Object.assign({}, it, { status: 'corrected', correctedOn: on, closedAt: now,
           closedBy: 'Branch summary', closedOwed: it.owed, correction: correction,
           note: 'Paid on the week ending ' + shortDay(on) + ' check: ' + what + '.' });
@@ -1241,12 +1268,19 @@
       (opts.link ? '<p><a href="' + escHtml(opts.link) + '">Open Paid vs Beeline in the GEODIS Suite</a></p>' : '');
     return { subject: subject, text: text, html: html, count: items.length, people: people, owed: total };
   }
-  /* One email for the morning: what is owed first, then the hour changes. */
+  /* One email for the morning: what is owed (a), then the hour changes (b).
+     Only the owed total goes in the subject. On 2026-12-17 both did, and the
+     2,734.51 hours Beeline had moved in markets with no register were read as
+     hours owed; what was owed was 659.42. */
   function combineNotices(a, b) {
     if (!a) return b || null;
     if (!b) return a;
-    return { subject: a.subject + ' · ' + b.subject, text: a.text + '\n\n' + b.text,
-      html: a.html + '<hr>' + b.html, count: (a.count || 0) + (b.count || 0) };
+    var headA = 'Owed: ' + fmtHours(a.owed) + ' hrs';
+    var headB = 'Not owed hours: Beeline changes on weeks with no payroll register to compare yet';
+    return { subject: a.subject + ' (plus ' + b.count + ' Beeline hour change' + (b.count === 1 ? '' : 's') + ' to review)',
+      text: headA + '\n' + a.text + '\n\n' + headB + '\n' + b.text,
+      html: '<h3>' + escHtml(headA) + '</h3>' + a.html + '<hr><h3>' + escHtml(headB) + '</h3>' + b.html,
+      count: (a.count || 0) + (b.count || 0) };
   }
 
   var REGISTER_KINDS = {
@@ -1255,7 +1289,7 @@
     notBilled: 'Paid, not in Beeline',
     overpaid: 'Paid above Beeline',
     explained: 'Explained by branch summary',
-    match: 'Matches'
+    match: 'Matches (within 1 hour)'
   };
 
   var api = {
@@ -1300,6 +1334,7 @@
     owedNoticeOf: owedNoticeOf,
     combineNotices: combineNotices,
     MATCH_TOLERANCE: MATCH_TOLERANCE,
+    FLAG_OVER_HOURS: FLAG_OVER_HOURS,
     REGISTER_KINDS: REGISTER_KINDS
   };
   root.PayrollCore = api;

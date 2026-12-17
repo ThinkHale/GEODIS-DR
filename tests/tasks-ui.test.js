@@ -275,7 +275,7 @@ const upload = (kind, aoa, name) => {
   t('and which kind of exception', has('exceptionType'));
   t('with Other last, for what the named ones do not cover',
     Array.from($('[data-form="task"] [name="exceptionType"]').options).map(o => o.value).join(',') ===
-      'Absent,Late,Left early,Other');
+      'Absent,No Call / No Show,Late,Left early,Other');
   t('and does not ask for a due date it has no use for', !has('due'));
   await pickKind('payroll');
   t('a payroll issue asks for the week ending', has('weekEnding'));
